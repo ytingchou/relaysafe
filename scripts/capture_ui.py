@@ -51,12 +51,22 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
     (source/'sample-document.txt').write_text('This is test data, not a real document.\n',encoding='utf-8')
     (source/'sample-project.bin').write_bytes(os.urandom(9_000_000))
     destination=base/'Recovered';destination.mkdir()
-    browser=p.chromium.launch(headless=True)
+    browser=p.chromium.launch(headless=True,args=['--no-proxy-server'])
     options={'viewport':{'width':1440,'height':1020},'device_scale_factor':1,'locale':'zh-TW'}
     with app(base/'Old-PC') as url:
         ctx=browser.new_context(**options);page=ctx.new_page()
-        errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-        page.goto(url);page.locator('#gsender').wait_for()
+        errors=[]
+        page.on('pageerror',lambda e:(errors.append(str(e)),print('Browser error:',e,flush=True)))
+        page.on('console',lambda msg:print('Browser console:',msg.type,msg.text,flush=True) if msg.type=='error' else None)
+        response=page.goto(url)
+        print('App response:',response.status if response else None,flush=True)
+        try:
+            page.locator('#gsender').wait_for(timeout=15000)
+        except Exception:
+            print('DOM diagnostics:',page.locator('body').inner_text()[:2500],flush=True)
+            print('Secure context:',page.evaluate('window.isSecureContext'),flush=True)
+            print('API state:',api(page,'/state'),flush=True)
+            raise
         screenshot(page,'01-welcome.png')
         # Dismiss before save must leave no changes, and accessible from sidebar.
         page.get_by_role('button',name='稍後設定').click()

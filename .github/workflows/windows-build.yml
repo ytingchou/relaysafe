@@ -51,8 +51,8 @@ jobs:
       - name: Capture actual app screenshots and verify onboarding
         if: steps.version.outputs.exists == 'false'
         run: |
-          python -m pip install playwright
-          python -m playwright install chromium
+          python -m pip install playwright==1.66.0
+          python -m playwright install --only-shell chromium
           python scripts/capture_ui.py
       - name: Commit binary and publish immutable release tag
         if: steps.version.outputs.exists == 'false'

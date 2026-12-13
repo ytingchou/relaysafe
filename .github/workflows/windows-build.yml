@@ -1,0 +1,78 @@
+name: Release Windows binary to Git tag
+on:
+  push:
+    branches: [main]
+    paths: [VERSION, .github/workflows/windows-build.yml]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. 0.1.0-preview); leave empty to read VERSION'
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: write
+concurrency:
+  group: relaysafe-release
+  cancel-in-progress: false
+jobs:
+  release:
+    # Version tags are published only AFTER the binaries are committed.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Validate release version and check existing tag
+        id: version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: python scripts/release.py check --version="$env:RELEASE_VERSION" --output "$env:GITHUB_OUTPUT"
+      - name: Unit and HTTP smoke tests
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          python -m unittest -v
+          python smoke_http.py
+      - name: Build Windows portable directory
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          python -m pip install pyinstaller==6.12.0
+          python -m PyInstaller --noconfirm --clean --onedir --name RelaySafe --add-data "ui.html;." app.py
+      - name: Smoke test compiled Windows executable
+        if: steps.version.outputs.exists == 'false'
+        run: python scripts/smoke_binary.py
+      - name: Commit binary and publish immutable release tag
+        if: steps.version.outputs.exists == 'false'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: python scripts/release.py publish --version="$env:RELEASE_VERSION"
+      - name: Get ZIP from existing tag on a retry
+        if: steps.version.outputs.exists == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: git checkout "$env:TAG" -- binary/
+      - name: Publish optional GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release view "$env:TAG" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $flags = @('--verify-tag', '--generate-notes')
+            if ($env:TAG.Contains('-')) { $flags += '--prerelease' }
+            gh release create "$env:TAG" @flags
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload "$env:TAG" binary/RelaySafe-windows-x64.zip binary/SHA256SUMS.txt binary/build.json --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RelaySafe-${{ steps.version.outputs.tag }}-windows-x64
+          path: binary/

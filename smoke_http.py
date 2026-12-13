@@ -15,7 +15,11 @@ with tempfile.TemporaryDirectory() as d:
         (src/'a.txt').write_text('test')
         try:
             s['plans']=[{'id':'a'*32,'name':'P1','sources':[str(src)],'limit_mb':20,'frequency':'manual','priority':1}]
-            assert req('settings',s)['ok']; assert req('backup',{'id':'a'*32})['ok']
+            share=Path(d)/'test-share';share.mkdir()
+            assert req('check-share',{'path':str(share)})['free']>=0
+            assert not list(share.iterdir()), 'probe should leave no file'
+            s['onboarding_completed']=True
+            assert req('settings',s)['ok'];assert req('state')['settings']['onboarding_completed'] is True; assert req('backup',{'id':'a'*32})['ok']
             for i in range(100):
                 st=req('state')
                 if not st['busy']: break

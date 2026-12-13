@@ -56,6 +56,7 @@ def main():
     git('config','user.name','github-actions[bot]')
     git('config','user.email','41898282+github-actions[bot]@users.noreply.github.com')
     git('add','-f','binary')
+    if list((ROOT/'docs'/'screenshots').glob('*.png')): git('add','docs/screenshots')
     git('commit','-m',f'Release {tag}: verified Windows x64 portable binary')
     git('tag','-a',tag,'-m',f'RelaySafe {tag}')
     git('push','origin','refs/tags/'+tag)

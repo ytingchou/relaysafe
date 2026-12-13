@@ -2,7 +2,35 @@
 
 **大資料，小中轉站。** 一個面向 Windows 10/11 的本機備份與電腦遷移助手。設計目標是緊急救援、低磁碟占用，以及不用每次在共用磁碟逐一複製大量小檔案。
 
-版本：0.1.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
+版本：0.2.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
+
+## 介面截圖
+
+以下為 Windows 編譯版本實際執行時，由自動化瀏覽器擷取的畫面；內容皆為測試資料，不包含私人檔案。
+
+### 總覽及備份計畫
+
+| 總覽 Dashboard | 備份計畫 |
+|---|---|
+| ![RelaySafe 總覽](docs/screenshots/05-dashboard.png) | ![備份計畫](docs/screenshots/06-plans.png) |
+
+![接力中轉與封包狀態](docs/screenshots/07-relay.png)
+
+### 四步驟新手引導
+
+第一次使用且尚未設定共用碟或計畫時，自動開啟新手引導；也可隨時從側欄重新開啟。按「稍後設定」不會套用任何草稿設定，完成確認後才會一次儲存。
+
+| 01 選擇角色 | 02 設定中轉站 |
+|---|---|
+| ![選擇舊電腦或新電腦](docs/screenshots/01-welcome.png) | ![共用碟讀寫檢查](docs/screenshots/02-shared-drive.png) |
+| **03 建立第一個計畫** | **04 確認設定** |
+| ![建立首個備份計畫](docs/screenshots/03-first-plan.png) | ![設定確認](docs/screenshots/04-confirmation.png) |
+
+新電腦的引導會改成選擇還原路徑，並提供每 20 秒自動接收的選項。
+
+| 新機接收設定 | 還原完成總覽 |
+|---|---|
+| ![新機設定](docs/screenshots/08-receiver-setup.png) | ![還原結果](docs/screenshots/09-receiver-dashboard.png) |
 
 ## 使用方式
 
@@ -22,7 +50,7 @@ Start-RelaySafe.cmd --data-dir "D:\MyRelaySafe"
 
 ### 2. 舊電腦：先搶救
 
-1. 點「開始新手引導」→「設定舊電腦」。
+1. 第一次啟動會顯示引導；選擇「舊電腦 · 備份與傳送」。
 2. 選擇企業允許且新舊兩機可讀寫的共用資料夾，例如 `Z:\Transfer\MyMigration`（使用個人專用子資料夾，不與其他人共用來源）。
 3. 共用碟容量填 **300 MB**；若有其他使用者或資料，請填比剩餘配額小的值。
 4. 到「備份計畫」新增計畫，點「智慧尋找」選取常見重要位置，也可手動加入任意完整路徑（每行一個目錄或檔案）。
@@ -31,7 +59,7 @@ Start-RelaySafe.cmd --data-dir "D:\MyRelaySafe"
 
 ### 3. 新電腦：接收
 
-1. 同樣啟動程式 → 選「設定新電腦」。
+1. 同樣啟動程式 → 選「新電腦 · 接收與還原」。
 2. 填寫同一個共用資料夾（磁碟機代號可以不同，但必須指向相同實際資料夾）。
 3. 還原資料夾建議使用新的空目錄，例如 `D:\RecoveredData`。
 4. 勾選「新電腦每 20 秒自動接收」並儲存，或者手動按「接收並驗證」。
@@ -87,10 +115,10 @@ D: packages (max ~48 MB) --> ready packages --> SHA-256 verification
 
 ## Windows binary 與版本管理
 
-每個正式版本 tag（例如 `v0.1.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
+每個正式版本 tag（例如 `v0.2.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
 
 ```bat
-git clone --depth 1 --branch v0.1.0-preview https://github.com/ytingchou/relaysafe.git
+git clone --depth 1 --branch v0.2.0-preview https://github.com/ytingchou/relaysafe.git
 cd relaysafe
 powershell -NoProfile -Command "Get-FileHash binary/RelaySafe-windows-x64.zip -Algorithm SHA256"
 powershell -NoProfile -Command "Expand-Archive binary/RelaySafe-windows-x64.zip -DestinationPath D:\Apps\RelaySafe"
@@ -103,7 +131,7 @@ D:\Apps\RelaySafe\RelaySafe\RelaySafe.exe
 
 - 修改 `VERSION` 為下一個版本（例如 `0.2.0`），提交並 push 到 main。
 - 或者至 Actions → Release Windows binary to Git tag → Run workflow，輸入版本。
-- Pipeline 在 Windows runner 上執行整合測試、HTTP smoke test、PyInstaller 打包、EXE smoke test，將 ZIP、SHA-256 與 build metadata commit 後才建立版本 tag。
+- Pipeline 在 Windows runner 上執行整合測試、HTTP smoke test、PyInstaller 打包、EXE smoke test、真實 UI 新手引導與接收測試、截圖擷取，將 ZIP、SHA-256 與 build metadata commit 後才建立版本 tag。
 - 同時提供 GitHub Release 附件作為額外下載途徑，但不依賴附件。
 - **不要手動先建立 `v*` tag**：此工作流在所有測試與打包完成才建立 immutable tag。已存在的 tag 不會 force-push；如需修正請發布新版本。main 永遠只維護原始碼，binary 只在各自版本 tag 的 commit 內，避免一般 clone 下載所有歷史 binaries；指定版本時使用 `--depth 1 --branch`。
 
@@ -125,7 +153,7 @@ Build-Windows.cmd
 - HTTP 啟動、API 儲存計畫、啟動備份、索引及結束程式 smoke test；前端 JS 語法檢查。
 - 可重跑：`python -m unittest -v` 及 `python smoke_http.py`。
 
-**限制：** 尚未完成 Windows 真機、網路磁碟斷線、企業防毒相容性與 UI 視覺驗收；本環境無可運作 Chromium、Windows 編譯器或 Windows 執行環境。不是磁碟映像工具，不會備份 ACL、NTFS ADS、Windows 系統狀態或 VSS 快照，也不能可靠擷取鎖住的資料庫；建議先匯出開啟中的資料庫。連結與 junction 預設略過。只以大小／mtime 判斷未變更版本（不會每次重讀所有檔案）；同大小且時間戳被刻意維持的修改不一定能發現。資料未加密，請只在可信且組織核准的專用共用資料夾使用。SHA-256 校驗是完整性檢查，不是身分認證或防竄改簽章。軟體不是永久備份解決方案；務必保留獨立、已驗證的備份。實際防毒速度可能不同，不保證能避免所有掃描；還原時仍須建立原始文件。
+**限制：** 尚未完成公司 Windows 真機、網路磁碟斷線及企業防毒相容性驗收；CI 另執行 Windows EXE 啟動測試及新手引導瀏覽器測試。不是磁碟映像工具，不會備份 ACL、NTFS ADS、Windows 系統狀態或 VSS 快照，也不能可靠擷取鎖住的資料庫；建議先匯出開啟中的資料庫。連結與 junction 預設略過。只以大小／mtime 判斷未變更版本（不會每次重讀所有檔案）；同大小且時間戳被刻意維持的修改不一定能發現。資料未加密，請只在可信且組織核准的專用共用資料夾使用。SHA-256 校驗是完整性檢查，不是身分認證或防竄改簽章。軟體不是永久備份解決方案；務必保留獨立、已驗證的備份。實際防毒速度可能不同，不保證能避免所有掃描；還原時仍須建立原始文件。
 
 ## 專案結構
 

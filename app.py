@@ -1,5 +1,5 @@
 """Local-only desktop-style interface; no external services or dependencies."""
-import argparse, os, sys, json, time, threading, secrets, webbrowser, subprocess, shutil
+import argparse, os, sys, json, time, threading, secrets, webbrowser, subprocess, shutil, tempfile
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
@@ -107,6 +107,20 @@ def browse():
         p=subprocess.run(['powershell.exe','-NoProfile','-STA','-Command','Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description="RelaySafe"; if($d.ShowDialog() -eq "OK"){[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d.SelectedPath}'],capture_output=True,encoding='utf-8',errors='replace')
         return p.stdout.strip()
     return ''
+def check_share(path):
+    # Explicit user-triggered probe: no directory creation, no changes to existing files.
+    if not isinstance(path,str) or not path.strip() or not Path(path).is_absolute():
+        raise ValueError('共用碟必須使用完整路徑')
+    p=Path(path)
+    if not p.is_dir(): raise ValueError('找不到共用資料夾，請確認路徑和網路連線')
+    if p.resolve()==engine.root: raise ValueError('不可將資料庫目錄當中轉站')
+    marker=secrets.token_bytes(32)
+    try:
+        with tempfile.NamedTemporaryFile(prefix='.relaysafe-probe-',suffix='.tmp',dir=p) as f:
+            f.write(marker);f.flush();os.fsync(f.fileno());f.seek(0)
+            if f.read()!=marker: raise OSError('讀回驗證失敗')
+        return {'free':shutil.disk_usage(p).free}
+    except OSError as e: raise ValueError('共用碟讀寫檢查失敗：'+str(e))
 def valid(s):
     if not isinstance(s,dict) or not isinstance(s.get('plans'),list): raise ValueError('無效設定')
     if not 10<=int(s.get('share_mb',0))<=1000000: raise ValueError('共用碟容量至少 10 MB')
@@ -154,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length',0))
             if n>1_000_000: raise ValueError('資料過大')
             a=json.loads(self.rfile.read(n) or b'{}')
+            if self.path=='/check-share':
+                self.reply(check_share(a.get('path')));return
             with lock:
                 if self.path=='/stop': engine.stop.set(); self.reply({'ok':True}); return
                 if busy: raise ValueError('作業中，請先暫停或等待完成')

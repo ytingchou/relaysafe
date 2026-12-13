@@ -2,7 +2,7 @@ name: Release Windows binary to Git tag
 on:
   push:
     branches: [main]
-    paths: [VERSION, .github/workflows/windows-build.yml]
+    paths: [VERSION, .github/workflows/windows-build.yml, scripts/capture_ui.py, scripts/publish_screenshots.py]
   workflow_dispatch:
     inputs:
       version:

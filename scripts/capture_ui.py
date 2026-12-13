@@ -37,9 +37,18 @@ def screenshot(page,name):
 def api(page,path,data=None):
     return page.evaluate("""async ([path,data])=>await api(path,data===null?undefined:data)""",[path,data])
 
+def wait_state(page,predicate,timeout=60):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        state=api(page,'/state')
+        if predicate(state): return state
+        time.sleep(.1)
+    raise RuntimeError('Timed out waiting for app state: '+str(state))
+
 def wait_idle(page):
-    page.wait_for_function("async ()=>!(await api('/state')).busy",timeout=60000)
+    state=wait_state(page,lambda s:not s['busy'])
     page.evaluate('refresh()')
+    return state
 
 def next_step(page):
     page.locator('#gnext').click()
@@ -89,7 +98,7 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         assert page.locator('#gsources').input_value()==str(source)
         assert not api(page,'/state')['settings'].get('onboarding_completed')
         next_step(page);next_step(page)
-        page.wait_for_function("async ()=>!!(await api('/state')).settings.onboarding_completed")
+        wait_state(page,lambda s:s['settings'].get('onboarding_completed'))
         page.locator('#modal').wait_for(state='hidden')
         state=api(page,'/state')['settings'];assert len(state['plans'])==1
         assert state['plans'][0]['sources']==[str(source)]
@@ -97,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         page.reload();page.get_by_role('heading',name='你的資料，安心接力。').wait_for()
         assert not page.locator('#modal').is_visible()
         # Prepare real test payload and publish onto the shared directory.
-        assert api(page,'/backup',{'id':state['plans'][0]['id']})['ok'];wait_idle(page)
+        assert api(page,'/backup',{'id':state['plans'][0]['id']})['ok'];assert wait_idle(page)['stats']['packages']
         page.locator('[data-page=home]').click();screenshot(page,'05-dashboard.png')
         page.locator('[data-page=plans]').click();screenshot(page,'06-plans.png')
         assert api(page,'/send',{})['ok'];wait_idle(page)
@@ -112,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             receiver.locator('#gauto').wait_for()
             screenshot(receiver,'08-receiver-setup.png')
             next_step(receiver);next_step(receiver)
-            receiver.wait_for_function("async ()=>!!(await api('/state')).settings.onboarding_completed")
+            wait_state(receiver,lambda s:s['settings'].get('onboarding_completed'))
             receiver.locator('#modal').wait_for(state='hidden')
             s=api(receiver,'/state')['settings'];assert s['role']=='receiver' and s['destination']==str(destination)
             assert api(receiver,'/receive',{})['ok'];wait_idle(receiver)

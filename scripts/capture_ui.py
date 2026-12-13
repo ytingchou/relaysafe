@@ -13,10 +13,10 @@ OUT=ROOT/'docs'/'screenshots'
 OUT.mkdir(parents=True,exist_ok=True)
 
 @contextmanager
-def app(root):
+def app(root,env=None):
     log=root.parent/(root.name+'.log')
     with log.open('w',encoding='utf-8') as out:
-        proc=subprocess.Popen([str(EXE),'--data-dir',str(root),'--no-browser'],stdout=out,stderr=subprocess.STDOUT)
+        proc=subprocess.Popen([str(EXE),'--data-dir',str(root),'--no-browser'],stdout=out,stderr=subprocess.STDOUT,env=env)
         try:
             url=None
             for _ in range(240):
@@ -60,9 +60,16 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
     (source/'sample-document.txt').write_text('This is test data, not a real document.\n',encoding='utf-8')
     (source/'sample-project.bin').write_bytes(os.urandom(9_000_000))
     destination=base/'Recovered';destination.mkdir()
+    env=os.environ.copy();env['LOCALAPPDATA']=str(base/'Local');env['APPDATA']=str(base/'Roaming')
+    chrome=Path(env['LOCALAPPDATA'])/'Google'/'Chrome'/'User Data'/'Default'
+    chrome.mkdir(parents=True)
+    (chrome/'Bookmarks').write_text(json.dumps({'roots':{'bookmark_bar':{'type':'folder','name':'Demo bookmarks','children':[{'type':'url','name':'Example','url':'https://example.com/'}]}}}),encoding='utf-8')
+    quick=Path(env['APPDATA'])/'Microsoft'/'Windows'/'Recent'/'AutomaticDestinations'/'f01b4d95cf55d32a.automaticDestinations-ms'
+    quick.parent.mkdir(parents=True);quick.write_bytes(b'Quick Access test fixture')
+    (source/'excluded.tmp').write_text('excluded')
     browser=p.chromium.launch(headless=True,args=['--no-proxy-server'])
     options={'viewport':{'width':1440,'height':1020},'device_scale_factor':1,'locale':'zh-TW'}
-    with app(base/'Old-PC') as url:
+    with app(base/'Old-PC',env) as url:
         ctx=browser.new_context(**options);page=ctx.new_page()
         errors=[]
         page.on('pageerror',lambda e:(errors.append(str(e)),print('Browser error:',e,flush=True)))
@@ -90,18 +97,34 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         screenshot(page,'02-shared-drive.png')
         next_step(page)
         page.locator('#gsources').fill(str(source))
+        page.locator('#gexclude').fill('*.tmp')
+        page.get_by_role('button',name='樹狀選取 / Chrome / Quick Access').click()
+        panel=page.locator('#gsources-picker')
+        panel.get_by_text('Chrome 書籤 · Default',exact=True).wait_for()
+        panel.get_by_text('Chrome 書籤 · Default',exact=True).locator('..').locator('input').check()
+        panel.get_by_text('Windows Quick Access',exact=False).locator('..').locator('input').check()
+        panel.locator('[data-path]').fill(str(source))
+        panel.locator('[data-open]').click()
+        panel.get_by_text('sample-document.txt',exact=False).wait_for()
+        screenshot(page,'10-source-picker.png')
+        panel.locator('[data-apply]').click()
+        page.get_by_role('button',name='預覽容量與重複來源').click()
+        page.wait_for_function("()=>document.querySelector('#gsources-preview')?.textContent.includes('4 個檔案')")
+        screenshot(page,'11-source-preview.png')
         screenshot(page,'03-first-plan.png')
         next_step(page);page.get_by_text('準備好了，確認你的設定').wait_for()
         screenshot(page,'04-confirmation.png')
         # Back preserves all form values and does not save partial settings.
         page.get_by_role('button',name='上一步').click()
-        assert page.locator('#gsources').input_value()==str(source)
+        assert str(source) in page.locator('#gsources').input_value()
+        assert page.locator('#gexclude').input_value()=='*.tmp'
         assert not api(page,'/state')['settings'].get('onboarding_completed')
         next_step(page);next_step(page)
         wait_state(page,lambda s:s['settings'].get('onboarding_completed'))
         page.locator('#modal').wait_for(state='hidden')
         state=api(page,'/state')['settings'];assert len(state['plans'])==1
-        assert state['plans'][0]['sources']==[str(source)]
+        assert set(state['plans'][0]['sources'])=={str(source),str(chrome/'Bookmarks'),str(quick)}
+        assert state['plans'][0]['exclude']==['*.tmp']
         # First run is complete: refresh should not automatically reopen the modal.
         page.reload();page.get_by_role('heading',name='你的資料，安心接力。').wait_for()
         assert not page.locator('#modal').is_visible()
@@ -126,9 +149,12 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             s=api(receiver,'/state')['settings'];assert s['role']=='receiver' and s['destination']==str(destination)
             assert api(receiver,'/receive',{})['ok'];wait_idle(receiver)
             restored=list(destination.rglob('sample-document.txt'));assert restored and restored[0].read_bytes()==(source/'sample-document.txt').read_bytes()
-            assert api(receiver,'/state')['stats']['restored']>=2
+            assert api(receiver,'/state')['stats']['restored']==4
+            assert not list(destination.rglob('excluded.tmp'))
+            assert list(destination.rglob(quick.name))[0].read_bytes()==quick.read_bytes()
+            res=api(receiver,'/export-bookmarks',{});assert len(res['files'])==1 and 'https://example.com/' in Path(res['files'][0]).read_text(encoding='utf-8')
             receiver.locator('[data-page=home]').click();screenshot(receiver,'09-receiver-dashboard.png')
             rctx.close()
         ctx.close()
     browser.close()
-print('Onboarding UI tests, receiver round-trip, and nine real UI screenshots passed.')
+print('Onboarding UI tests, receiver round-trip, and eleven real UI screenshots passed.')

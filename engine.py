@@ -1,5 +1,5 @@
 """RelaySafe: local, resumable, bounded backup transport. Python stdlib only."""
-import os, sys, sqlite3, json, hashlib, time, uuid, zipfile, shutil, pathlib, re, threading
+import os, sys, sqlite3, json, hashlib, time, uuid, zipfile, shutil, pathlib, re, threading, fnmatch
 from pathlib import Path
 
 MB = 1_000_000
@@ -28,6 +28,10 @@ def is_link(p):
     try: return p.is_symlink() or bool(getattr(p.lstat(),'st_file_attributes',0)&0x400)
     except OSError: return True
 def source_label(p):
+    if p.name=='Bookmarks' and p.parent.parent.name=='User Data':
+        return 'Chrome_'+safe_component(p.parent.name)+'_'+digest(str(p).encode())[:8]
+    if p.name=='f01b4d95cf55d32a.automaticDestinations-ms':
+        return 'Windows_Quick_Access_'+digest(str(p).encode())[:8]
     return safe_component(p.drive.replace(':','') or 'root')+'_'+safe_component(p.name)+'_'+digest(str(p).encode())[:8]
 def relay_dir(share): return Path(share)/'RelaySafe-v1'
 def default_root():
@@ -62,26 +66,44 @@ class Engine:
             rows=[dict(r) for r in c.execute('SELECT * FROM packages ORDER BY ts')]
             done=c.execute('SELECT COUNT(*) FROM versions WHERE done=1').fetchone()[0]
         return {'packages':rows,'restored':done,'root':str(self.root),'free':shutil.disk_usage(self.root).free}
-    def scan(self,plan):
+    def scan(self,plan,cancel=None,report=None):
         settings=self.settings()
         exclusions=[self.root]+[Path(x).resolve() for x in [settings.get('share'),settings.get('destination')] if x]
+        cancelled=cancel or self.stop.is_set
+        report=report or self.log
+        patterns=[str(x).strip().replace('\\','/') for x in plan.get('exclude',[]) if str(x).strip()]
+        def excluded(p,root):
+            rel=p.relative_to(root).as_posix() if p!=root else p.name
+            absolute=p.as_posix()
+            for raw in patterns:
+                raw=raw.rstrip('/')
+                match=absolute if Path(raw).is_absolute() else rel if '/' in raw else p.name
+                if os.name=='nt':match,raw=match.casefold(),raw.casefold()
+                if fnmatch.fnmatchcase(match,raw):return True
+            return False
         seen=set()
-        for root in plan['sources']:
-            root=Path(root).expanduser().resolve()
-            if not root.exists(): self.log('找不到來源：'+str(root)); continue
-            if any(inside(root,x) for x in exclusions): self.log('略過備份/中轉目錄：'+str(root)); continue
+        for source in plan['sources']:
+            if cancelled():return
+            original=Path(source).expanduser()
+            if is_link(original):report('略過捷徑或無法讀取來源：'+str(original));continue
+            root=original.resolve()
+            if not root.exists(): report('找不到來源：'+str(root)); continue
+            if any(inside(root,x) for x in exclusions): report('略過備份/中轉目錄：'+str(root)); continue
+            if excluded(root,root):continue
             label=source_label(root)
             def candidates():
                 if root.is_file(): yield root; return
-                def error(e): self.log('無法讀取：'+str(e))
+                def error(e): report('無法讀取：'+str(e))
                 for base,dirs,files in os.walk(root,onerror=error,followlinks=False):
-                    if self.stop.is_set(): return
-                    dirs[:]=sorted(d for d in dirs if not is_link(Path(base)/d) and not any(inside(Path(base)/d,x) for x in exclusions) and (not plan.get('skip_cache',True) or d.lower() not in SKIP))
-                    for f in sorted(files): yield Path(base)/f
+                    if cancelled(): return
+                    dirs[:]=sorted(d for d in dirs if not is_link(Path(base)/d) and not any(inside(Path(base)/d,x) for x in exclusions) and not excluded(Path(base)/d,root) and (not plan.get('skip_cache',True) or d.lower() not in SKIP))
+                    for f in sorted(files):
+                        if cancelled():return
+                        yield Path(base)/f
             for p in candidates():
-                if self.stop.is_set(): return
+                if cancelled(): return
                 try:
-                    if is_link(p) or any(inside(p,x) for x in exclusions): continue
+                    if is_link(p) or any(inside(p,x) for x in exclusions) or excluded(p,root): continue
                     key=os.path.normcase(str(p.resolve()))
                     if key in seen: continue
                     seen.add(key)
@@ -90,7 +112,7 @@ class Engine:
                     rel=[label]+([p.name] if root.is_file() else list(p.relative_to(root).parts))
                     rel=[safe_component(n) for n in rel]
                     yield p,st,rel
-                except OSError as e: self.log('略過：'+str(e))
+                except OSError as e: report('略過：'+str(e))
     def backup(self,plan):
         if not plan['sources']: raise ValueError('請先設定來源')
         cap=int(plan['limit_mb'])*MB

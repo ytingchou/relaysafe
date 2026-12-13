@@ -3,7 +3,8 @@ import argparse, os, sys, json, time, threading, secrets, webbrowser, subprocess
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
-from engine import Engine,default_root,MB
+from engine import Engine,default_root,MB,inside,dbopen
+from source_tools import system_sources,listing,native_paths,preview,chrome_html
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--data-dir',type=Path,default=default_root())
@@ -101,7 +102,7 @@ def discover():
     appdata=os.environ.get('APPDATA','')
     for label,p in [('VS Code 設定',Path(appdata)/'Code'/'User'),('VS Code 未存檔備份（若存在）',Path(appdata)/'Code'/'Backups'),('SSH 設定（敏感，需確認）',home/'.ssh'),('D 槽工作目錄',Path('D:/Work')),('D 槽 Projects',Path('D:/Projects'))]:
         if p.is_dir(): result.append({'label':label,'path':str(p)})
-    return result
+    return result+system_sources()
 def browse():
     if os.name=='nt':
         p=subprocess.run(['powershell.exe','-NoProfile','-STA','-Command','Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description="RelaySafe"; if($d.ShowDialog() -eq "OK"){[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d.SelectedPath}'],capture_output=True,encoding='utf-8',errors='replace')
@@ -121,6 +122,32 @@ def check_share(path):
             if f.read()!=marker: raise OSError('讀回驗證失敗')
         return {'free':shutil.disk_usage(p).free}
     except OSError as e: raise ValueError('共用碟讀寫檢查失敗：'+str(e))
+def plan_sources(p):
+    if not isinstance(p,dict) or not isinstance(p.get('sources'),list) or len(p['sources'])>1000 or not all(isinstance(x,str) and x.strip() and Path(x).expanduser().is_absolute() for x in p['sources']):raise ValueError('來源必須為完整檔案或資料夾路徑（最多 1000 項）')
+    rules=p.get('exclude',[])
+    if not isinstance(rules,list) or len(rules)>100 or not all(isinstance(x,str) and 0<len(x.strip())<=500 for x in rules):raise ValueError('排除規則最多 100 條，每條最多 500 字元')
+    return p
+def export_bookmarks():
+    s=engine.settings()
+    if s.get('role')!='receiver':raise ValueError('請在新電腦接收完成後匯出')
+    dest=Path(s['destination']).resolve()
+    made=[];errors=[]
+    with dbopen(engine.db) as c:
+        rows=c.execute('SELECT rel,final FROM versions WHERE done=1 AND final IS NOT NULL').fetchall()
+    for row in rows:
+        if Path(row['rel']).name!='Bookmarks' or not any(p.startswith('Chrome_') for p in Path(row['rel']).parts):continue
+        source=Path(row['final'])
+        if not inside(source,dest) or not source.is_file():continue
+        try:
+            data=chrome_html(source)
+            target=source.with_name(source.name+'-import.html')
+            if target.exists():
+                if target.read_text(encoding='utf-8')==data:made.append(str(target));continue
+                target=source.with_name(source.name+'-import-'+secrets.token_hex(4)+'.html')
+            with target.open('x',encoding='utf-8',newline='\n') as f:f.write(data)
+            made.append(str(target))
+        except (OSError,ValueError,TypeError) as e:errors.append(str(source)+': '+str(e))
+    return {'files':made,'errors':errors}
 def valid(s):
     if not isinstance(s,dict) or not isinstance(s.get('plans'),list): raise ValueError('無效設定')
     if not 10<=int(s.get('share_mb',0))<=1000000: raise ValueError('共用碟容量至少 10 MB')
@@ -128,6 +155,7 @@ def valid(s):
     import re
     ids=set()
     for p in s['plans']:
+        plan_sources(p)
         if not re.fullmatch('[a-f0-9]{32}',p['id']) or p['id'] in ids or not p['name'].strip() or not p['sources'] or not all(isinstance(x,str) and x.strip() for x in p['sources']): raise ValueError('計畫名稱及來源不可空白')
         ids.add(p['id'])
         if not 8<=int(p['limit_mb'])<=10000000 or not 1<=int(p['priority'])<=5 or p['frequency'] not in ('manual','hourly','daily','weekly'): raise ValueError('請檢查計畫容量、優先順序、頻率')
@@ -160,6 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 with lock: self.reply({'settings':engine.settings(),'stats':engine.snapshot(),'busy':busy,'events':events})
             elif self.path=='/discover': self.reply(discover())
             elif self.path=='/browse': self.reply({'path':browse()})
+            elif self.path=='/system-sources': self.reply(system_sources())
             else: self.send_error(404)
         except Exception as e: self.reply({'error':str(e)},400)
     def do_POST(self):
@@ -170,6 +199,14 @@ class Handler(BaseHTTPRequestHandler):
             a=json.loads(self.rfile.read(n) or b'{}')
             if self.path=='/check-share':
                 self.reply(check_share(a.get('path')));return
+            if self.path=='/list-directory':
+                self.reply(listing(a.get('path',''),a.get('offset',0),a.get('query','')));return
+            if self.path=='/native-paths':
+                self.reply({'paths':native_paths(a.get('mode'))});return
+            if self.path=='/preview':
+                self.reply(preview(engine,plan_sources(a)));return
+            if self.path=='/export-bookmarks':
+                self.reply(export_bookmarks());return
             with lock:
                 if self.path=='/stop': engine.stop.set(); self.reply({'ok':True}); return
                 if busy: raise ValueError('作業中，請先暫停或等待完成')

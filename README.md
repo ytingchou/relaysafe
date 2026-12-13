@@ -2,7 +2,7 @@
 
 **大資料，小中轉站。** 一個面向 Windows 10/11 的本機備份與電腦遷移助手。設計目標是緊急救援、低磁碟占用，以及不用每次在共用磁碟逐一複製大量小檔案。
 
-版本：0.2.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
+版本：0.3.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
 
 ## 介面截圖
 
@@ -31,6 +31,40 @@
 | 新機接收設定 | 還原完成總覽 |
 |---|---|
 | ![新機設定](docs/screenshots/08-receiver-setup.png) | ![還原結果](docs/screenshots/09-receiver-dashboard.png) |
+
+### 智慧來源選取器與掃描預覽
+
+| 樹狀選取（含 Chrome、Quick Access 專用來源） | 備份容量及重複來源預覽 |
+|---|---|
+| ![智慧來源選取器](docs/screenshots/10-source-picker.png) | ![容量預覽](docs/screenshots/11-source-preview.png) |
+
+## 自訂來源、Chrome 書籤與 Quick Access
+
+可在「備份計畫 → 編輯」或新手引導的來源欄位使用：
+
+- **樹狀選取**：展開磁碟與目錄，勾選個別檔案或整個資料夾；也可直接輸入完整資料夾路徑（例如 UNC 路徑）。每個資料夾分頁最多 200 項。
+- **選取多個檔案**：Windows 原生多選對話框。
+- **拖曳加入**：開啟 Windows 專用拖曳視窗後，從檔案總管拖入檔案／資料夾，原始檔不會被移動。瀏覽器介面不具有讀取拖入檔案本機完整路徑的權限，所以使用獨立的原生視窗。
+- **排除規則**：每行一個名稱或 glob，如 `*.tmp`、`build`、`logs/archive`、`D:/Work/cache`。無斜線時比對檔名或目錄名，含斜線時比對相對路徑，完整路徑則比對絕對路徑。排除目錄會略過其子樹；適用於預覽及實際備份。
+- **容量預覽**：掃描檔案中繼資料並統計原始大小、檔案數量；不讀取檔案內容，最多掃描 100,000 檔或約 12 秒（網路目錄 I/O 可能延長）。達到上限時標明部分結果，而不是完整容量。
+- **重疊偵測**：提醒同計畫與其他計畫可能重疊的路徑；同計畫實際備份會去重，跨計畫只提醒、不擅自移除。
+
+### Chrome 書籤
+
+在「樹狀選取 / Chrome / Quick Access」勾選需要的 Chrome Profile。程式僅偵測標準位置 `%LOCALAPPDATA%\Google\Chrome\User Data\<Profile>\Bookmarks`，不加入密碼、Cookie 或歷史紀錄。若企業設定自訂 Profile 位置，可手動定位檔案（建議先以 Chrome 內建書籤匯出 HTML 作為額外備份）。Chrome 自訂使用者資料目錄需自行確認。
+
+1. 建議關閉 Chrome 再備份。
+2. 新電腦收到封包後，到「接力中轉」點擊「匯出已還原 Chrome 書籤 HTML」。
+3. 每個偵測到的已還原 Chrome Profile 書籤 JSON 可產生一份 HTML，保留書籤資料夾層級。
+4. 在 Chrome 書籤管理員匯入 HTML。程式不直接覆寫新電腦 Chrome Profile；已有書籤可保留。Google 官方說明：[匯入及匯出書籤](https://support.google.com/chrome/answer/96816)。
+
+### Windows Quick Access（快速存取）
+
+在同一選取器勾選 Quick Access 專用快取來源：
+
+`%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms`
+
+這是 Explorer 的原始快取備份，可能同時含近期檔案、常用資料夾與釘選路徑，請先確認公司資料移轉政策。RelaySafe 不搬移所有 Jump List 檔，也不自動替換新機 Explorer 快取。不同 Windows 版本、磁碟代號及原始資料夾路徑可能不相容，原始快取備份不等同保證釘選項目可跨機還原。需在新機按實際資料夾路徑驗證，必要時重新釘選。若要嘗試手動替換快取，應先保留新機現有快取副本，且在 Explorer 未使用該檔案時操作。
 
 ## 使用方式
 
@@ -115,10 +149,10 @@ D: packages (max ~48 MB) --> ready packages --> SHA-256 verification
 
 ## Windows binary 與版本管理
 
-每個正式版本 tag（例如 `v0.2.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
+每個正式版本 tag（例如 `v0.3.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
 
 ```bat
-git clone --depth 1 --branch v0.2.0-preview https://github.com/ytingchou/relaysafe.git
+git clone --depth 1 --branch v0.3.0-preview https://github.com/ytingchou/relaysafe.git
 cd relaysafe
 powershell -NoProfile -Command "Get-FileHash binary/RelaySafe-windows-x64.zip -Algorithm SHA256"
 powershell -NoProfile -Command "Expand-Archive binary/RelaySafe-windows-x64.zip -DestinationPath D:\Apps\RelaySafe"
@@ -153,12 +187,13 @@ Build-Windows.cmd
 - HTTP 啟動、API 儲存計畫、啟動備份、索引及結束程式 smoke test；前端 JS 語法檢查。
 - 可重跑：`python -m unittest -v` 及 `python smoke_http.py`。
 
-**限制：** 尚未完成公司 Windows 真機、網路磁碟斷線及企業防毒相容性驗收；CI 另執行 Windows EXE 啟動測試及新手引導瀏覽器測試。不是磁碟映像工具，不會備份 ACL、NTFS ADS、Windows 系統狀態或 VSS 快照，也不能可靠擷取鎖住的資料庫；建議先匯出開啟中的資料庫。連結與 junction 預設略過。只以大小／mtime 判斷未變更版本（不會每次重讀所有檔案）；同大小且時間戳被刻意維持的修改不一定能發現。資料未加密，請只在可信且組織核准的專用共用資料夾使用。SHA-256 校驗是完整性檢查，不是身分認證或防竄改簽章。軟體不是永久備份解決方案；務必保留獨立、已驗證的備份。實際防毒速度可能不同，不保證能避免所有掃描；還原時仍須建立原始文件。
+**限制：** 尚未完成公司 Windows 真機、原生拖曳視窗互動、網路磁碟斷線及企業防毒相容性驗收；CI 另執行 Windows EXE 啟動測試及新手引導瀏覽器測試。不是磁碟映像工具，不會備份 ACL、NTFS ADS、Windows 系統狀態或 VSS 快照，也不能可靠擷取鎖住的資料庫；建議先匯出開啟中的資料庫。連結與 junction 預設略過。只以大小／mtime 判斷未變更版本（不會每次重讀所有檔案）；同大小且時間戳被刻意維持的修改不一定能發現。資料未加密，請只在可信且組織核准的專用共用資料夾使用。SHA-256 校驗是完整性檢查，不是身分認證或防竄改簽章。軟體不是永久備份解決方案；務必保留獨立、已驗證的備份。實際防毒速度可能不同，不保證能避免所有掃描；還原時仍須建立原始文件。
 
 ## 專案結構
 
 - `app.py` — 本機程式、工作排程、UI API
 - `engine.py` — 分片、打包、傳送、接收、驗證
+- `source_tools.py` — 檔案選取、Chrome / Quick Access 偵測、排除與掃描預覽
 - `ui.html` — 繁體中文響應式深藍/翠綠介面及新手引導
 - `Start-RelaySafe.cmd` — Windows 啟動器
 - `Build-Windows.cmd` — Windows 打包器

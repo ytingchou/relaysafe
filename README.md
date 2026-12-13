@@ -2,7 +2,7 @@
 
 **大資料，小中轉站。** 一個面向 Windows 10/11 的本機備份與電腦遷移助手。設計目標是緊急救援、低磁碟占用，以及不用每次在共用磁碟逐一複製大量小檔案。
 
-版本：0.3.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
+版本：0.4.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
 
 ## 介面截圖
 
@@ -37,6 +37,26 @@
 | 樹狀選取（含 Chrome、Quick Access 專用來源） | 備份容量及重複來源預覽 |
 |---|---|
 | ![智慧來源選取器](docs/screenshots/10-source-picker.png) | ![容量預覽](docs/screenshots/11-source-preview.png) |
+
+## 智慧建立備份（Smart Setup）
+
+![智慧建立備份：三種情境與推薦計畫](docs/screenshots/12-smart-planner.png)
+
+![已涵蓋來源提醒](docs/screenshots/13-smart-coverage.png)
+
+從總覽、備份計畫或左側「智慧建立備份」開啟。程式僅在你開啟推薦時檢查本機常見位置和已有計畫，不讀取檔案內容、不連線外部 AI。沒有在標準位置發現的資料仍需手動加入。
+
+| 情境 | 建議 |
+|---|---|
+| 緊急搶救 | 先保留桌面、文件、目前專案及 VS Code 已落盤的未存檔備份 |
+| 換新電腦 | 同時檢查下載資料夾、Chrome Profile 書籤、Quick Access 等遷移項目 |
+| 日常備份 | 提供建議排程（例如每日／每週），預設仍為手動，由使用者選擇 |
+
+推薦卡片會顯示資料來源、可能涵蓋它的既有計畫、建議優先度、備份頻率及可調整的本機暫存上限。Chrome、Quick Access、VS Code 設定等選用來源預設不勾選；不推薦 SSH 私鑰位置。勾選確認後一次建立多個計畫，不覆寫舊計畫，預設不啟動備份、不自動傳送。若你明確選擇排程，程式開著時可能自動備份。
+
+暫存預算按本機可用空間，保留至少 100 MB 或 10% 空間，扣除既有計畫尚可能使用的暫存額度估算；總上限超過建議預算時，需先降低額度。這不是壓縮後檔案大小，也不保證磁碟配額或剩餘空間不變。資料量可能大於設定額度，靠接力方式逐批送出。
+
+總覽的智慧提醒也會依共用碟設定、未執行計畫、待移轉封包和計畫暫存使用率提供下一步按鈕。已有計畫的路徑涵蓋只是估計，排除規則可能使來源未被實際納入，不代表已完成備份。使用計畫的「預覽」核對檔案數及大小；實際搬遷仍須核對還原結果。
 
 ## 自訂來源、Chrome 書籤與 Quick Access
 
@@ -149,10 +169,10 @@ D: packages (max ~48 MB) --> ready packages --> SHA-256 verification
 
 ## Windows binary 與版本管理
 
-每個正式版本 tag（例如 `v0.3.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
+每個正式版本 tag（例如 `v0.4.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
 
 ```bat
-git clone --depth 1 --branch v0.3.0-preview https://github.com/ytingchou/relaysafe.git
+git clone --depth 1 --branch v0.4.0-preview https://github.com/ytingchou/relaysafe.git
 cd relaysafe
 powershell -NoProfile -Command "Get-FileHash binary/RelaySafe-windows-x64.zip -Algorithm SHA256"
 powershell -NoProfile -Command "Expand-Archive binary/RelaySafe-windows-x64.zip -DestinationPath D:\Apps\RelaySafe"
@@ -194,6 +214,7 @@ Build-Windows.cmd
 - `app.py` — 本機程式、工作排程、UI API
 - `engine.py` — 分片、打包、傳送、接收、驗證
 - `source_tools.py` — 檔案選取、Chrome / Quick Access 偵測、排除與掃描預覽
+- `smart_planner.py` — 本機智慧推薦、來源涵蓋提醒及暫存預算
 - `ui.html` — 繁體中文響應式深藍/翠綠介面及新手引導
 - `Start-RelaySafe.cmd` — Windows 啟動器
 - `Build-Windows.cmd` — Windows 打包器

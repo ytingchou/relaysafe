@@ -61,6 +61,11 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
     (source/'sample-project.bin').write_bytes(os.urandom(9_000_000))
     destination=base/'Recovered';destination.mkdir()
     env=os.environ.copy();env['LOCALAPPDATA']=str(base/'Local');env['APPDATA']=str(base/'Roaming')
+    demo_home=base/'DemoHome';demo_docs=demo_home/'Documents';demo_docs.mkdir(parents=True)
+    (demo_docs/'important.txt').write_text('Synthetic important document')
+    env['USERPROFILE']=str(demo_home);env['HOME']=str(demo_home)
+    (Path(env['APPDATA'])/'Code'/'Backups').mkdir(parents=True)
+
     chrome=Path(env['LOCALAPPDATA'])/'Google'/'Chrome'/'User Data'/'Default'
     chrome.mkdir(parents=True)
     (chrome/'Bookmarks').write_text(json.dumps({'roots':{'bookmark_bar':{'type':'folder','name':'Demo bookmarks','children':[{'type':'url','name':'Example','url':'https://example.com/'}]}}}),encoding='utf-8')
@@ -128,6 +133,37 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         # First run is complete: refresh should not automatically reopen the modal.
         page.reload();page.get_by_role('heading',name='你的資料，安心接力。').wait_for()
         assert not page.locator('#modal').is_visible()
+        # Smart plan wizard consumes actual discovered paths, preserves existing plan,
+        # does not auto-start backup or transfer, and marks covered sources.
+        page.locator('#smartNav').click()
+        page.locator('#smartflow [data-smart-group]').first.wait_for()
+        page.get_by_role('button',name='換新電腦',exact=False).click()
+        page.locator('#smartmode-migration').wait_for()
+        page.locator('[data-smart-group=documents]').wait_for()
+        screenshot(page,'12-smart-planner.png')
+        # Chrome and Quick Access already selected in initial plan remain opt-in/covered.
+        covered=page.locator('[data-smart-group=browser] input[data-smart-source]')
+        assert covered.count() and not covered.first.is_checked()
+        for box in page.locator('[data-smart-source]').all():
+            if box.is_checked():box.uncheck()
+        doc=page.locator('[data-smart-group=documents] .smart-source').filter(has_text=str(demo_docs))
+        doc.locator('input').check()
+        page.locator('[data-smart-limit=documents]').fill('100')
+        page.locator('#smartSave').click()
+        wait_state(page,lambda s:len(s['settings']['plans'])==2)
+        page.locator('#modal').wait_for(state='hidden')
+        created=api(page,'/state')
+        assert created['settings']['plans'][0]['id']==state['plans'][0]['id']
+        assert created['settings']['plans'][1]['sources']==[str(demo_docs)]
+        assert created['settings']['plans'][1]['frequency']=='manual' and not created['settings']['plans'][1]['auto_send']
+        assert not created['stats']['packages'] and not created['busy']
+        page.locator('#smartNav').click()
+        page.locator('[data-smart-group=documents]').wait_for()
+        doc=page.locator('[data-smart-group=documents] .smart-source').filter(has_text=str(demo_docs))
+        assert not doc.locator('input').is_checked() and '可能已涵蓋' in doc.inner_text()
+        screenshot(page,'13-smart-coverage.png')
+        page.get_by_role('button',name='取消，不儲存').click()
+        assert len(api(page,'/state')['settings']['plans'])==2
         # Prepare real test payload and publish onto the shared directory.
         assert api(page,'/backup',{'id':state['plans'][0]['id']})['ok'];assert wait_idle(page)['stats']['packages']
         page.locator('[data-page=home]').click();screenshot(page,'05-dashboard.png')
@@ -157,4 +193,4 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             rctx.close()
         ctx.close()
     browser.close()
-print('Onboarding UI tests, receiver round-trip, and eleven real UI screenshots passed.')
+print('Onboarding UI tests, receiver round-trip, smart planner, and thirteen real UI screenshots passed.')

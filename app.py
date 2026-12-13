@@ -5,6 +5,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 from engine import Engine,default_root,MB,inside,dbopen
 from source_tools import system_sources,listing,native_paths,preview,chrome_html
+from smart_planner import recommend
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--data-dir',type=Path,default=default_root())
@@ -197,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length',0))
             if n>1_000_000: raise ValueError('資料過大')
             a=json.loads(self.rfile.read(n) or b'{}')
+            if self.path=='/recommendations':
+                self.reply(recommend(engine.settings(),engine.snapshot(),discover(),a.get('mode','emergency')));return
             if self.path=='/check-share':
                 self.reply(check_share(a.get('path')));return
             if self.path=='/list-directory':

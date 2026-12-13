@@ -1,6 +1,8 @@
 """RelaySafe: local, resumable, bounded backup transport. Python stdlib only."""
 import os, sys, sqlite3, json, hashlib, time, uuid, zipfile, shutil, pathlib, re, threading, fnmatch
 from pathlib import Path
+from network_share import ensure_share
+from password_vault import is_plain_password_export,is_vault_file
 
 MB = 1_000_000
 CHUNK = 4 * MB
@@ -58,7 +60,7 @@ class Engine:
               CREATE TABLE IF NOT EXISTS parts (version TEXT, off INTEGER, size INTEGER, sha TEXT, PRIMARY KEY(version,off));
             """)
         if not self.config.exists():
-            atomic_json(self.config,{'share':'','share_mb':300,'destination':str(self.root/'restored'),'auto_receive':False,'role':'sender','plans':[]})
+            atomic_json(self.config,{'share':'','share_mb':300,'destination':str(self.root/'restored'),'auto_receive':False,'role':'sender','network_only':os.name=='nt','plans':[]})
     def settings(self): return json.loads(self.config.read_text(encoding='utf-8'))
     def save(self,s): atomic_json(self.config,s)
     def snapshot(self):
@@ -82,13 +84,18 @@ class Engine:
                 if fnmatch.fnmatchcase(match,raw):return True
             return False
         seen=set()
+        vault_dir=self.root/'password-vault'
+        def blocked_location(p):
+            if p.parent==vault_dir and is_vault_file(p):
+                return any(inside(p,x) for x in exclusions[1:])
+            return any(inside(p,x) for x in exclusions)
         for source in plan['sources']:
             if cancelled():return
             original=Path(source).expanduser()
             if is_link(original):report('略過捷徑或無法讀取來源：'+str(original));continue
             root=original.resolve()
             if not root.exists(): report('找不到來源：'+str(root)); continue
-            if any(inside(root,x) for x in exclusions): report('略過備份/中轉目錄：'+str(root)); continue
+            if blocked_location(root): report('略過備份/中轉目錄：'+str(root)); continue
             if excluded(root,root):continue
             label=source_label(root)
             def candidates():
@@ -103,7 +110,9 @@ class Engine:
             for p in candidates():
                 if cancelled(): return
                 try:
-                    if is_link(p) or any(inside(p,x) for x in exclusions) or excluded(p,root): continue
+                    if is_link(p) or blocked_location(p) or excluded(p,root): continue
+                    if is_plain_password_export(p):
+                        report('安全略過明文密碼或 Chrome 登入資料，請使用加密密碼備份功能：'+str(p));continue
                     key=os.path.normcase(str(p.resolve()))
                     if key in seen: continue
                     seen.add(key)
@@ -182,6 +191,7 @@ class Engine:
     def transport(self,selected=None):
         s=self.settings()
         if not s['share']: raise ValueError('請先設定共用碟')
+        ensure_share(s)
         rd=relay_dir(s['share']); rd.mkdir(parents=True,exist_ok=True)
         cap=int(s['share_mb'])*MB
         with dbopen(self.db) as c:
@@ -222,16 +232,24 @@ class Engine:
                 if not src.exists(): self.log('本機封包遺失：'+r['id']); continue
                 try:
                     with open(src,'rb') as a,open(partial,'wb') as b:
-                        shutil.copyfileobj(a,b,1024*1024); b.flush(); os.fsync(b.fileno())
+                        while True:
+                            if self.stop.is_set():raise InterruptedError('使用者暫停傳送')
+                            block=a.read(1024*1024)
+                            if not block:break
+                            b.write(block)
+                        b.flush(); os.fsync(b.fileno())
                     if hashfile(partial)!=r['sha']: raise IOError('傳送校驗不符')
                     os.replace(partial,target)
                     with c: c.execute("UPDATE packages SET status='sent' WHERE id=?",(r['id'],))
                     self.log('已送出 '+r['id'][:8]+f' · {r["size"]/MB:.1f} MB')
                 except OSError as e:
-                    partial.unlink(missing_ok=True); self.log('共用碟寫入失敗：'+str(e)); break
+                    try:partial.unlink(missing_ok=True)
+                    except OSError:self.log('網路未連線，重新連線時會清理本封包的未完成暫存')
+                    self.log('共用碟傳送暫停，保留本機封包，可重新連線後重試：'+str(e));break
     def receive(self):
         s=self.settings()
         if not s['share'] or not s['destination']: raise ValueError('請設定共用碟及還原目錄')
+        ensure_share(s)
         rd=relay_dir(s['share']); dest=Path(s['destination']).resolve()
         if inside(dest,rd) or inside(rd,dest): raise ValueError('還原目錄不可與中轉目錄重疊')
         dest.mkdir(parents=True,exist_ok=True); incoming=dest/'.relay-incoming'; incoming.mkdir(exist_ok=True)

@@ -9,7 +9,7 @@ class RelayTests(unittest.TestCase):
   self.old=Engine(self.root/'old'); self.new=Engine(self.root/'new')
   self.plan={'id':uuid.uuid4().hex,'name':'緊急','sources':[str(self.src)],'limit_mb':150,'priority':1,'frequency':'manual','skip_cache':True}
   for e in (self.old,self.new):
-   s=e.settings(); s['share']=str(self.share); s['share_mb']=12; s['plans']=[self.plan]; e.save(s)
+   s=e.settings(); s['share']=str(self.share); s['network_only']=False; s['share_mb']=12; s['plans']=[self.plan]; e.save(s)
   self.dest=Path(self.new.settings()['destination'])
  def tearDown(self): self.tmp.cleanup()
  def output(self,name): return [p for p in self.dest.rglob(name) if p.is_file()]

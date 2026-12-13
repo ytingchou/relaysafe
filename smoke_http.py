@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as d:
         try:
             s['plans']=[{'id':'a'*32,'name':'P1','sources':[str(src)],'limit_mb':20,'frequency':'manual','priority':1}]
             share=Path(d)/'test-share';share.mkdir()
-            assert req('check-share',{'path':str(share)})['free']>=0
+            assert req('check-share',{'path':str(share),'network_only':False})['free']>=0
             assert not list(share.iterdir()), 'probe should leave no file'
             s['onboarding_completed']=True
             assert req('settings',s)['ok'];assert req('state')['settings']['onboarding_completed'] is True; assert req('backup',{'id':'a'*32})['ok']

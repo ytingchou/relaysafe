@@ -1,11 +1,14 @@
 """Local-only desktop-style interface; no external services or dependencies."""
-import argparse, os, sys, json, time, threading, secrets, webbrowser, subprocess, shutil, tempfile
+import argparse, os, sys, json, time, threading, secrets, webbrowser, subprocess, shutil, tempfile, uuid
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 from engine import Engine,default_root,MB,inside,dbopen
 from source_tools import system_sources,listing,native_paths,preview,chrome_html
 from smart_planner import recommend
+from network_share import validate_share,drive_kind
+from password_vault import local_path,encrypt_export,decrypt_export,is_vault_file
+from plan_profiles import export_plans,inspect_profile,merge_profile
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--data-dir',type=Path,default=default_root())
@@ -109,19 +112,20 @@ def browse():
         p=subprocess.run(['powershell.exe','-NoProfile','-STA','-Command','Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description="RelaySafe"; if($d.ShowDialog() -eq "OK"){[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d.SelectedPath}'],capture_output=True,encoding='utf-8',errors='replace')
         return p.stdout.strip()
     return ''
-def check_share(path):
+def check_share(path,network_only=None):
     # Explicit user-triggered probe: no directory creation, no changes to existing files.
     if not isinstance(path,str) or not path.strip() or not Path(path).is_absolute():
         raise ValueError('共用碟必須使用完整路徑')
     p=Path(path)
-    if not p.is_dir(): raise ValueError('找不到共用資料夾，請確認路徑和網路連線')
+    if network_only is None:network_only=engine.settings().get('network_only',os.name=='nt')
+    kind=validate_share(path,network_only,True)
     if p.resolve()==engine.root: raise ValueError('不可將資料庫目錄當中轉站')
     marker=secrets.token_bytes(32)
     try:
         with tempfile.NamedTemporaryFile(prefix='.relaysafe-probe-',suffix='.tmp',dir=p) as f:
             f.write(marker);f.flush();os.fsync(f.fileno());f.seek(0)
             if f.read()!=marker: raise OSError('讀回驗證失敗')
-        return {'free':shutil.disk_usage(p).free}
+        return {'free':shutil.disk_usage(p).free,'kind':kind,'network_only':bool(network_only)}
     except OSError as e: raise ValueError('共用碟讀寫檢查失敗：'+str(e))
 def plan_sources(p):
     if not isinstance(p,dict) or not isinstance(p.get('sources'),list) or len(p['sources'])>1000 or not all(isinstance(x,str) and x.strip() and Path(x).expanduser().is_absolute() for x in p['sources']):raise ValueError('來源必須為完整檔案或資料夾路徑（最多 1000 項）')
@@ -149,6 +153,45 @@ def export_bookmarks():
             made.append(str(target))
         except (OSError,ValueError,TypeError) as e:errors.append(str(source)+': '+str(e))
     return {'files':made,'errors':errors}
+def private_import_dir():
+    # Small, temporary plaintext CSV belongs in the current user's local profile,
+    # never the network intermediary. It is not retained by RelaySafe as a backup.
+    local=os.environ.get('LOCALAPPDATA')
+    base=Path(local) if local else engine.root
+    return local_path(base/'RelaySafe'/'private-import') if local else local_path(base/'private-import')
+def password_status():
+    s=engine.settings();rows=[]
+    if s.get('role')=='receiver':
+        dest=Path(s['destination']).resolve()
+        with dbopen(engine.db) as c:
+            for r in c.execute('SELECT version,final FROM versions WHERE done=1 AND final IS NOT NULL'):
+                p=Path(r['final'])
+                if inside(p,dest) and is_vault_file(p):rows.append({'id':r['version'],'name':p.name})
+    return {'role':s.get('role','sender'),'private_dir':str(private_import_dir()),'vaults':rows}
+def seal_passwords(a):
+    s=engine.settings()
+    if s.get('role')!='sender':raise ValueError('請在舊電腦執行加密備份')
+    if not a.get('confirmed'):raise ValueError('請先確認公司允許密碼匯出及搬遷')
+    if not isinstance(a.get('csv'),str) or not a['csv']:raise ValueError('請選取本機 CSV')
+    if a.get('passphrase')!=a.get('confirm'):raise ValueError('兩次密語不一致')
+    vault=encrypt_export(a['csv'],a.get('passphrase'),engine.root/'password-vault')
+    plan=next((p for p in s['plans'] if p.get('kind')=='chrome_password_vault'),None)
+    if plan is None:
+        plan={'id':uuid.uuid4().hex,'name':'Chrome 密碼（加密）','kind':'chrome_password_vault','sources':[],'priority':1,'limit_mb':100,'frequency':'manual','auto_send':False,'skip_cache':True,'exclude':[]}
+        s['plans'].append(plan)
+    plan['sources'].append(str(vault))
+    plan['frequency']='manual';plan['auto_send']=False
+    engine.save(valid(s))
+    return {'plan':plan['name'],'vault':vault.name}
+def restore_passwords(a):
+    s=engine.settings()
+    if s.get('role')!='receiver':raise ValueError('請在新電腦進行還原')
+    if not a.get('confirmed'):raise ValueError('請確認了解 CSV 明文風險及公司政策')
+    with dbopen(engine.db) as c:
+        row=c.execute('SELECT final FROM versions WHERE version=? AND done=1',(a.get('id'),)).fetchone()
+    if not row or not row['final'] or not inside(row['final'],s['destination']):raise ValueError('找不到已驗證還原的加密封包')
+    p=decrypt_export(row['final'],a.get('passphrase'),private_import_dir())
+    return {'path':str(p)}
 def valid(s):
     if not isinstance(s,dict) or not isinstance(s.get('plans'),list): raise ValueError('無效設定')
     if not 10<=int(s.get('share_mb',0))<=1000000: raise ValueError('共用碟容量至少 10 MB')
@@ -160,7 +203,7 @@ def valid(s):
         if not re.fullmatch('[a-f0-9]{32}',p['id']) or p['id'] in ids or not p['name'].strip() or not p['sources'] or not all(isinstance(x,str) and x.strip() for x in p['sources']): raise ValueError('計畫名稱及來源不可空白')
         ids.add(p['id'])
         if not 8<=int(p['limit_mb'])<=10000000 or not 1<=int(p['priority'])<=5 or p['frequency'] not in ('manual','hourly','daily','weekly'): raise ValueError('請檢查計畫容量、優先順序、頻率')
-    if s.get('share') and not Path(s['share']).is_absolute(): raise ValueError('共用碟必須使用完整路徑')
+    if s.get('share'):validate_share(s['share'],s.get('network_only',os.name=='nt'))
     if not s.get('destination') or not Path(s['destination']).is_absolute(): raise ValueError('還原位置必須使用完整路徑')
     if s.get('share') and Path(s['share']).resolve()==engine.root: raise ValueError('不可將資料庫目錄當中轉站')
     old=engine.settings()
@@ -190,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path=='/discover': self.reply(discover())
             elif self.path=='/browse': self.reply({'path':browse()})
             elif self.path=='/system-sources': self.reply(system_sources())
+            elif self.path=='/password-status': self.reply(password_status())
+            elif self.path=='/plans-export': self.reply(export_plans(engine.settings()))
             else: self.send_error(404)
         except Exception as e: self.reply({'error':str(e)},400)
     def do_POST(self):
@@ -201,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/recommendations':
                 self.reply(recommend(engine.settings(),engine.snapshot(),discover(),a.get('mode','emergency')));return
             if self.path=='/check-share':
-                self.reply(check_share(a.get('path')));return
+                self.reply(check_share(a.get('path'),a.get('network_only')));return
             if self.path=='/list-directory':
                 self.reply(listing(a.get('path',''),a.get('offset',0),a.get('query','')));return
             if self.path=='/native-paths':
@@ -210,12 +255,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(preview(engine,plan_sources(a)));return
             if self.path=='/export-bookmarks':
                 self.reply(export_bookmarks());return
+            if self.path=='/plans-preview-import':
+                self.reply({'plans':inspect_profile(a.get('profile'))});return
+            if self.path=='/password-prepare':
+                p=private_import_dir();p.mkdir(parents=True,exist_ok=True);self.reply({'path':str(p)});return
             with lock:
                 if self.path=='/stop': engine.stop.set(); self.reply({'ok':True}); return
                 if busy: raise ValueError('作業中，請先暫停或等待完成')
                 role=engine.settings().get('role','sender')
                 if self.path in ('/backup','/send','/rescue') and role!='sender': raise ValueError('只有舊電腦模式可備份及傳送')
                 if self.path=='/receive' and role!='receiver': raise ValueError('請在新電腦切換接收模式後操作')
+                if self.path=='/plans-import':
+                    s=engine.settings()
+                    if s.get('role')!='sender':raise ValueError('請在舊電腦／備份模式匯入計畫')
+                    added=merge_profile(s,a.get('profile'),a.get('selected'),a.get('keep_schedule') is True)
+                    engine.save(valid(s));self.reply({'added':added});return
+                if self.path=='/password-seal': self.reply(seal_passwords(a));return
+                if self.path=='/password-restore': self.reply(restore_passwords(a));return
                 if self.path=='/settings': engine.save(valid(a))
                 elif self.path=='/backup':
                     p=next(p for p in engine.settings()['plans'] if p['id']==a['id']); launch('備份 · '+p['name'],lambda:backup(p))

@@ -72,6 +72,8 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
     quick=Path(env['APPDATA'])/'Microsoft'/'Windows'/'Recent'/'AutomaticDestinations'/'f01b4d95cf55d32a.automaticDestinations-ms'
     quick.parent.mkdir(parents=True);quick.write_bytes(b'Quick Access test fixture')
     (source/'excluded.tmp').write_text('excluded')
+    raw=source/'Chrome Passwords.csv';raw.write_bytes(b'name,url,username,password\nTest,https://example.invalid,user,SYNTHETIC_TEST_ONLY\n')
+    passphrase='synthetic migration test only'
     browser=p.chromium.launch(headless=True,args=['--no-proxy-server'])
     options={'viewport':{'width':1440,'height':1020},'device_scale_factor':1,'locale':'zh-TW'}
     with app(base/'Old-PC',env) as url:
@@ -96,6 +98,11 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         page.locator('#gsender').click();next_step(page)
         next_step(page);assert '請填寫' in page.locator('#gerror').inner_text()
         page.locator('#gshare').fill(str(shared));page.locator('#gsharemb').fill('300')
+        assert page.locator('#gnetworkonly').is_checked()
+        page.locator('#gcheckbtn').click()
+        page.wait_for_function("()=>document.querySelector('#gerror')?.textContent.includes('公司模式只允許網路磁碟')")
+        screenshot(page,'14-network-policy.png')
+        page.locator('#gnetworkonly').uncheck()
         page.locator('#gcheckbtn').click()
         page.wait_for_function("()=>document.querySelector('#gcheck')?.textContent.includes('讀寫測試通過')")
         assert not list(shared.iterdir())
@@ -164,18 +171,42 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         screenshot(page,'13-smart-coverage.png')
         page.get_by_role('button',name='取消，不儲存').click()
         assert len(api(page,'/state')['settings']['plans'])==2
+        # Explicitly encrypt a synthetic Chrome CSV; no real credentials or plaintext sent.
+        page.locator('nav button').filter(has_text='密碼安全備份').click()
+        page.locator('#passwordCsv').wait_for();screenshot(page,'15-password-vault.png')
+        page.locator('#passwordCsv').fill(str(raw))
+        page.locator('#passwordPass').fill(passphrase);page.locator('#passwordConfirm').fill(passphrase)
+        page.locator('#passwordConsent').check();page.locator('#passwordGo').click()
+        wait_state(page,lambda s:len(s['settings']['plans'])==3)
+        page.wait_for_function("()=>document.querySelector('#passwordResult')?.textContent.includes('加密成功')")
+        vault_plan=next(x for x in api(page,'/state')['settings']['plans'] if x.get('kind')=='chrome_password_vault')
+        assert b'SYNTHETIC_TEST_ONLY' not in Path(vault_plan['sources'][0]).read_bytes()
+        page.get_by_role('button',name='關閉',exact=True).click()
+        # Export schedules, exclude secret plan, import with new IDs and safe defaults.
+        page.locator('nav button').filter(has_text='計畫匯入／匯出').click()
+        with page.expect_download() as dl:
+            page.get_by_role('button',name='匯出計畫 JSON').click()
+        profile_file=base/'plans.json';dl.value.save_as(str(profile_file))
+        profile=json.loads(profile_file.read_text(encoding='utf-8'));assert len(profile['plans'])==2 and 'SYNTHETIC_TEST_ONLY' not in json.dumps(profile)
+        page.locator('#profileFile').set_input_files(str(profile_file))
+        page.locator('[data-plan-import]').first.wait_for();screenshot(page,'16-plan-profile.png')
+        page.locator('[data-plan-import]').nth(1).uncheck()
+        page.locator('#profileApply').click()
+        wait_state(page,lambda s:len(s['settings']['plans'])==4)
+        page.get_by_role('button',name='關閉',exact=True).click()
         # Prepare real test payload and publish onto the shared directory.
         assert api(page,'/backup',{'id':state['plans'][0]['id']})['ok'];assert wait_idle(page)['stats']['packages']
+        assert api(page,'/backup',{'id':vault_plan['id']})['ok'];wait_idle(page)
         page.locator('[data-page=home]').click();screenshot(page,'05-dashboard.png')
         page.locator('[data-page=plans]').click();screenshot(page,'06-plans.png')
         assert api(page,'/send',{})['ok'];wait_idle(page)
         page.locator('[data-page=relay]').click();screenshot(page,'07-relay.png')
         assert not errors,errors
-        with app(base/'New-PC') as receive_url:
+        with app(base/'New-PC',env) as receive_url:
             rctx=browser.new_context(**options);receiver=rctx.new_page()
             receiver.goto(receive_url);receiver.locator('#greceiver').wait_for()
             receiver.locator('#greceiver').click();next_step(receiver)
-            receiver.locator('#gshare').fill(str(shared))
+            receiver.locator('#gshare').fill(str(shared));receiver.locator('#gnetworkonly').uncheck()
             receiver.locator('#gdest').fill(str(destination));next_step(receiver)
             receiver.locator('#gauto').wait_for()
             screenshot(receiver,'08-receiver-setup.png')
@@ -185,12 +216,23 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             s=api(receiver,'/state')['settings'];assert s['role']=='receiver' and s['destination']==str(destination)
             assert api(receiver,'/receive',{})['ok'];wait_idle(receiver)
             restored=list(destination.rglob('sample-document.txt'));assert restored and restored[0].read_bytes()==(source/'sample-document.txt').read_bytes()
-            assert api(receiver,'/state')['stats']['restored']==4
+            assert api(receiver,'/state')['stats']['restored']==5
+            assert not list(destination.rglob('*.csv'))
             assert not list(destination.rglob('excluded.tmp'))
             assert list(destination.rglob(quick.name))[0].read_bytes()==quick.read_bytes()
             res=api(receiver,'/export-bookmarks',{});assert len(res['files'])==1 and 'https://example.com/' in Path(res['files'][0]).read_text(encoding='utf-8')
+            receiver.locator('nav button').filter(has_text='密碼安全備份').click()
+            receiver.locator('#passwordVault').wait_for();screenshot(receiver,'17-password-restore.png')
+            receiver.locator('#passwordPass').fill('incorrect synthetic password phrase')
+            receiver.locator('#passwordConsent').check();receiver.locator('#passwordGo').click()
+            receiver.wait_for_function("()=>document.querySelector('#passwordResult')?.textContent.includes('密語錯誤')")
+            receiver.locator('#passwordPass').fill(passphrase);receiver.locator('#passwordGo').click()
+            receiver.wait_for_function("()=>document.querySelector('#passwordResult')?.textContent.includes('已解密到本機')")
+            private=Path(env['LOCALAPPDATA'])/'RelaySafe'/'private-import'
+            outputs=list(private.glob('*.csv'));assert len(outputs)==1 and outputs[0].read_bytes()==raw.read_bytes()
+            receiver.get_by_role('button',name='關閉',exact=True).click()
             receiver.locator('[data-page=home]').click();screenshot(receiver,'09-receiver-dashboard.png')
             rctx.close()
         ctx.close()
     browser.close()
-print('Onboarding UI tests, receiver round-trip, smart planner, and thirteen real UI screenshots passed.')
+print('Onboarding UI tests, receiver round-trip, smart planner, security vault, plan profile, and seventeen real UI screenshots passed.')

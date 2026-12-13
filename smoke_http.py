@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory() as d:
             r=urllib.request.Request(url+path,data=json.dumps(data).encode() if data is not None else None,headers={'X-Relay-Token':token,'Content-Type':'application/json'})
             return json.load(urllib.request.urlopen(r))
         s=req('state')['settings']; assert s['role']=='sender'
+        assert 'guide_update' in {t['id'] for t in req('state')['tips']['home']}
         rec=req('recommendations',{'mode':'emergency'});assert rec['role']=='sender' and isinstance(rec['groups'],list)
         assert req('state')['settings']==s
         src=Path(d).parent/'relaysafe-smoke-source'; src.mkdir(exist_ok=True)

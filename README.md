@@ -2,7 +2,7 @@
 
 **大資料，小中轉站。** 一個面向 Windows 10/11 的本機備份與電腦遷移助手。設計目標是緊急救援、低磁碟占用，以及不用每次在共用磁碟逐一複製大量小檔案。
 
-版本：0.6.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
+版本：0.7.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
 
 ## 介面截圖
 
@@ -37,6 +37,34 @@
 | 樹狀選取（含 Chrome、Quick Access 專用來源） | 備份容量及重複來源預覽 |
 |---|---|
 | ![智慧來源選取器](docs/screenshots/10-source-picker.png) | ![容量預覽](docs/screenshots/11-source-preview.png) |
+
+## 新版新手引導與情境式智慧 Tips
+
+| 完成設定後直接進入下一步 | 新機還原路徑對應 |
+|---|---|
+| ![角色專屬下一步](docs/screenshots/22-guide-next-actions.png) | ![新手引導還原路徑](docs/screenshots/23-guide-restore-mapping.png) |
+
+![情境式智慧 Tips](docs/screenshots/24-contextual-tips.png)
+
+引導仍為四步：
+
+1. **選擇角色**：先了解本版的公司網路、密碼封包與完整性保護。
+2. **設定中轉**：保留公司網路磁碟模式、UNC、容量配額、連線測試、自適應封包與斷線重試提示。
+3. **準備資料**：舊機可選擇手動建立計畫，或先跳過、稍後使用智慧建立或匯入既有 JSON；同時提醒密碼需走安全加密流程、救援優先順序與低電量行為。新機可直接設定還原路徑對應及接收方式。
+4. **確認完成**：依角色選擇要進入的功能頁，例如遷移控制中心、計畫移植、密碼安全備份／還原、接力中轉。設定成功後才開啟選定頁面，不會因此自動執行備份、傳送、匯入或解密。使用者若明確啟用排程，仍遵循原先排程。
+
+已完成舊版引導的使用者不會被強制重設或重跑引導；首頁提示「新版功能導覽」，可選擇自行開啟。取消不會提交引導草稿。
+
+新版智慧 Tips 不只在首頁顯示，也會依目前所在頁面（備份計畫、中轉站、遷移控制中心、設定與紀錄）及電腦角色提供建議：
+
+- 低電量、未設定網路位置、本機測試模式、最近一次中轉錯誤與空間不足優先提醒。
+- 獨立區分待送封包與等待回執，計畫暫存達 80% 時提醒先完成接收。
+- 依盤點結果提示資料未確認、校驗失敗、部分掃描、最近遺漏檔案，避免把「已送出」當作「已完整還原」。
+- 提示密碼加密與手動匯入、計畫 JSON 安全匯入、還原路徑對應、自適應傳輸及去重回退。
+
+Tips 依本機已有設定、電量回報、工作狀態、最近一筆相關紀錄和已執行的盤點生成，不呼叫外部 AI，不額外掃描磁碟，亦不假裝有持續 SMB 連線監測。按鈕只開啟對應功能，實際備份、匯入、解密、傳送需再由使用者操作。
+
+**版本開發約定：** 後續新增使用者可見功能時，需一併更新角色專屬引導、`smart_tips.py` 的情境規則、README 操作說明及 Windows UI 測試／截圖，避免新增功能後只存在於功能表中。
 
 ## 智慧建立備份（Smart Setup）
 
@@ -223,10 +251,10 @@ D: packages (max ~48 MB) --> ready packages --> SHA-256 verification
 
 ## Windows binary 與版本管理
 
-每個正式版本 tag（例如 `v0.6.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
+每個正式版本 tag（例如 `v0.7.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
 
 ```bat
-git clone --depth 1 --branch v0.6.0-preview https://github.com/ytingchou/relaysafe.git
+git clone --depth 1 --branch v0.7.0-preview https://github.com/ytingchou/relaysafe.git
 cd relaysafe
 powershell -NoProfile -Command "Get-FileHash binary/RelaySafe-windows-x64.zip -Algorithm SHA256"
 powershell -NoProfile -Command "Expand-Archive binary/RelaySafe-windows-x64.zip -DestinationPath D:\Apps\RelaySafe"
@@ -274,6 +302,7 @@ Build-Windows.cmd
 - `plan_profiles.py` — 計畫匯入匯出
 - `migration_audit.py` — 本機完整性盤點及近期遺漏來源偵測
 - `migration_tools.py` — 電源感知、救援排序、自適應封包、路徑對應
+- `smart_tips.py` — 按角色、頁面與遷移狀態生成本機智慧提示
 - `ui.html` — 繁體中文響應式深藍/翠綠介面及新手引導
 - `Start-RelaySafe.cmd` — Windows 啟動器
 - `Build-Windows.cmd` — Windows 打包器

@@ -11,6 +11,7 @@ from password_vault import local_path,encrypt_export,decrypt_export,is_vault_fil
 from plan_profiles import export_plans,inspect_profile,merge_profile
 from migration_audit import sender_report,receiver_report,save_report,find_uncovered
 from migration_tools import power_status,validate_mappings,adaptive_batch
+from smart_tips import contextual_tips
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--data-dir',type=Path,default=default_root())
@@ -240,7 +241,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): self.send_error(403); return
         try:
             if self.path=='/state':
-                with lock: self.reply({'settings':engine.settings(),'stats':engine.snapshot(),'busy':busy,'events':events,'power':power,'audit':audit_result,'uncovered':uncovered_result})
+                with lock:
+                    settings=engine.settings();stats=engine.snapshot()
+                    self.reply({'settings':settings,'stats':stats,'busy':busy,'events':events,'power':power,'audit':audit_result,'uncovered':uncovered_result,'tips':contextual_tips(settings,stats,power,audit_result,uncovered_result,events)})
             elif self.path=='/discover': self.reply(discover())
             elif self.path=='/browse': self.reply({'path':browse()})
             elif self.path=='/system-sources': self.reply(system_sources())

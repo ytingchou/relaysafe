@@ -91,10 +91,12 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             print('Secure context:',page.evaluate('window.isSecureContext'),flush=True)
             print('API state:',api(page,'/state'),flush=True)
             raise
+        assert page.get_by_text('本版新增遷移保護').is_visible()
         screenshot(page,'01-welcome.png')
         # Dismiss before save must leave no changes, and accessible from sidebar.
         page.get_by_role('button',name='稍後設定').click()
         assert not api(page,'/state')['settings'].get('onboarding_completed')
+        page.locator('[data-tip-id=guide_update]').wait_for()
         page.locator('nav button').filter(has_text='新手引導').click()
         page.locator('#gsender').click();next_step(page)
         next_step(page);assert '請填寫' in page.locator('#gerror').inner_text()
@@ -109,6 +111,14 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         assert not list(shared.iterdir())
         screenshot(page,'02-shared-drive.png')
         next_step(page)
+        # Quick route to importing plans keeps all settings as drafts.
+        page.locator('#guide-later-profile').click()
+        assert not page.locator('#gcreate').is_checked()
+        next_step(page)
+        assert page.locator('[data-guide-next=profile] input').is_checked()
+        assert not api(page,'/state')['settings'].get('onboarding_completed')
+        page.get_by_role('button',name='上一步').click()
+        page.locator('#gcreate').check()
         page.locator('#gsources').fill(str(source))
         page.locator('#gexclude').fill('*.tmp')
         page.get_by_role('button',name='樹狀選取 / Chrome / Quick Access').click()
@@ -127,13 +137,20 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         screenshot(page,'03-first-plan.png')
         next_step(page);page.get_by_text('準備好了，確認你的設定').wait_for()
         screenshot(page,'04-confirmation.png')
+        page.locator('[data-guide-next=profile]').scroll_into_view_if_needed();screenshot(page,'22-guide-next-actions.png')
         # Back preserves all form values and does not save partial settings.
         page.get_by_role('button',name='上一步').click()
         assert str(source) in page.locator('#gsources').input_value()
         assert page.locator('#gexclude').input_value()=='*.tmp'
         assert not api(page,'/state')['settings'].get('onboarding_completed')
-        next_step(page);next_step(page)
+        next_step(page)
+        page.locator('[data-guide-next=profile] input').check()
+        next_step(page)
         wait_state(page,lambda s:s['settings'].get('onboarding_completed'))
+        page.locator('#profileflow').wait_for()
+        assert api(page,'/state')['settings']['onboarding_revision']==7
+        assert not api(page,'/state')['stats']['packages']
+        page.get_by_role('button',name='關閉',exact=True).click()
         page.locator('#modal').wait_for(state='hidden')
         state=api(page,'/state')['settings'];assert len(state['plans'])==1
         assert set(state['plans'][0]['sources'])=={str(source),str(chrome/'Bookmarks'),str(quick)}
@@ -141,6 +158,19 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
         # First run is complete: refresh should not automatically reopen the modal.
         page.reload();page.get_by_role('heading',name='你的資料，安心接力。').wait_for()
         assert not page.locator('#modal').is_visible()
+        upgrade=api(page,'/state')['settings'];upgrade['onboarding_revision']=6
+        assert api(page,'/settings',upgrade)['ok'];page.reload()
+        page.locator('[data-tip-id=guide_update]').wait_for()
+        assert not page.locator('#modal').is_visible()
+        page.locator('[data-tip-id=guide_update] button').click();page.locator('#gsender').wait_for()
+        page.get_by_role('button',name='稍後設定').click()
+        upgrade['onboarding_revision']=7;assert api(page,'/settings',upgrade)['ok'];page.evaluate('refresh()')
+        page.locator('[data-page=plans]').click()
+        page.locator('[data-tip-id=profile]').wait_for(state='attached')
+        page.locator('.context-tips-more summary').click()
+        page.locator('[data-tip-id=profile] button').click()
+        page.locator('#profileflow').wait_for()
+        page.get_by_role('button',name='關閉',exact=True).click()
         # Smart plan wizard consumes actual discovered paths, preserves existing plan,
         # does not auto-start backup or transfer, and marks covered sources.
         page.locator('#smartNav').click()
@@ -210,14 +240,21 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             receiver.locator('#gshare').fill(str(shared));receiver.locator('#gnetworkonly').uncheck()
             receiver.locator('#gdest').fill(str(destination));next_step(receiver)
             receiver.locator('#gauto').wait_for()
+            receiver.locator('#gmappings').fill(str(source)+' => MappedWork')
             screenshot(receiver,'08-receiver-setup.png')
-            next_step(receiver);next_step(receiver)
+            receiver.locator('#gmappings').scroll_into_view_if_needed();screenshot(receiver,'23-guide-restore-mapping.png')
+            next_step(receiver)
+            assert receiver.locator('[data-guide-next=relay] input').is_checked()
+            receiver.locator('[data-guide-next=migration] input').check()
+            next_step(receiver)
             wait_state(receiver,lambda s:s['settings'].get('onboarding_completed'))
             receiver.locator('#modal').wait_for(state='hidden')
             s=api(receiver,'/state')['settings'];assert s['role']=='receiver' and s['destination']==str(destination)
+            assert s['restore_mappings']==[{'from':str(source),'to':'MappedWork'}]
+            receiver.get_by_role('heading',name='遷移控制中心').wait_for()
             # Explicit mapping is relative to the safe restore root; not the absolute old path.
             receiver.locator('[data-page=settings]').click()
-            receiver.locator('#restoreMappings').fill(str(source)+' => MappedWork')
+            assert receiver.locator('#restoreMappings').input_value()==str(source)+' => MappedWork'
             screenshot(receiver,'21-path-mapping.png')
             receiver.get_by_role('button',name='儲存設定').click()
             wait_state(receiver,lambda s:bool(s['settings'].get('restore_mappings')))
@@ -247,6 +284,7 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             assert result['summary']['verified']['files']==5
             receiver.get_by_text('最新盤點：接收端').wait_for()
             screenshot(receiver,'19-restore-verification.png')
+            receiver.locator('[data-tip-id=audit_complete]').wait_for(state='attached')
             # Collect all verified ACKs and create a matching source inventory report.
             assert api(page,'/send',{})['ok'];wait_idle(page)
             page.locator('[data-page=migration]').click()
@@ -263,9 +301,11 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             page.locator('[data-missing]').first.wait_for()
             page.locator('[data-missing]').first.check()
             screenshot(page,'20-missing-file.png')
+            page.locator('[data-tip-id=uncovered]').wait_for(state='attached')
+            page.locator('.context-tips').scroll_into_view_if_needed();screenshot(page,'24-contextual-tips.png')
             page.get_by_role('button',name='建立遺漏資料 P1 計畫').click()
             wait_state(page,lambda s:any(p['name']=='P1 遺漏資料補救' for p in s['settings']['plans']))
             rctx.close()
         ctx.close()
     browser.close()
-print('Onboarding UI tests, receiver round-trip, smart planner, security vault, plan profile, migration audit, path mapping, missing file scan, and twenty-one real UI screenshots passed.')
+print('Onboarding UI tests, receiver round-trip, smart planner, security vault, plan profile, migration audit, path mapping, missing file scan, context-sensitive tips, and twenty-four real UI screenshots passed.')

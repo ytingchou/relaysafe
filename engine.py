@@ -132,6 +132,11 @@ class Engine:
     def backup(self,plan,rescue=False):
         if not plan['sources']: raise ValueError('請先設定來源')
         cap=int(plan['limit_mb'])*MB
+        roots=[]
+        for x in plan['sources']:
+            try:
+                selected=Path(x).expanduser();roots.append((selected,selected.resolve()))
+            except (OSError,ValueError):continue
         rate=self.metric('wire_rate')
         batch_target=adaptive_batch(int(self.settings().get('share_mb',300))*MB,rate,BATCH)
         if cap<8*MB: raise ValueError('本機暫存上限至少 8 MB')
@@ -166,6 +171,13 @@ class Engine:
                 for p,st,rel in (rescue_order(items) if rescue else items):
                     if self.stop.is_set(): break
                     ver=source_version(plan['id'],p,st)
+                    alias=None
+                    for selected,canonical in roots:
+                        try:
+                            candidate=str(selected/p.relative_to(canonical))
+                            if candidate!=str(p):alias=candidate
+                            break
+                        except ValueError:continue
                     r=c.execute('SELECT offset,completed FROM progress WHERE version=?',(ver,)).fetchone()
                     if r and r['completed']: skipped+=1; continue
                     off=r['offset'] if r else 0
@@ -189,7 +201,7 @@ class Engine:
                                 if len(data)!=n or after.st_size!=st.st_size or after.st_mtime_ns!=st.st_mtime_ns: raise OSError('檔案備份時變更，下次重試')
                                 if z is None:
                                     batch_id=uuid.uuid4().hex; tmp=self.stage/(batch_id+'.partial'); z=zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED,compresslevel=1)
-                                entry={'version':ver,'path':rel,'source':str(p),'total':st.st_size,'mtime':st.st_mtime_ns,'off':off,'size':n,'sha':digest(data),'member':str(len(entries))}
+                                entry={'version':ver,'path':rel,'source':str(p),'source_alias':alias,'total':st.st_size,'mtime':st.st_mtime_ns,'off':off,'size':n,'sha':digest(data),'member':str(len(entries))}
                                 z.writestr(entry['member'],data,compress_type=zipfile.ZIP_STORED if p.suffix.lower() in COMPRESSED else zipfile.ZIP_DEFLATED,compresslevel=1 if rate>=2*MB or not rate else 3); entries.append(entry); total+=n; off+=n
                                 if st.st_size==0: break
                     except OSError as e: errors+=1; self.log('稍後重試 '+str(p)+': '+str(e))
@@ -343,7 +355,8 @@ class Engine:
         if not isinstance(e['path'],list) or len(e['path'])>100 or not e['path']: raise ValueError('路徑錯誤')
         rel=Path(safe_component(m['name'])+'_'+m['plan'][:8],*[safe_component(p) for p in e['path']])
         original=e.get('source')
-        mapped=mapped_path(original,self.settings().get('restore_mappings',[]))
+        rules=self.settings().get('restore_mappings',[])
+        mapped=mapped_path(original,rules) or mapped_path(e.get('source_alias'),rules)
         if mapped:rel=Path(*[safe_component(x) for x in mapped])
         target=dest/rel
         if not inside(target,dest): raise ValueError('不安全路徑')

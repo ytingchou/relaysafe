@@ -222,7 +222,8 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             receiver.get_by_role('button',name='儲存設定').click()
             wait_state(receiver,lambda s:bool(s['settings'].get('restore_mappings')))
             assert api(receiver,'/receive',{})['ok'];wait_idle(receiver)
-            restored=destination/'MappedWork'/'sample-document.txt';assert restored.read_bytes()==(source/'sample-document.txt').read_bytes()
+            restored=destination/'MappedWork'/'sample-document.txt';assert restored.is_file(), {'restored_paths':[str(x.relative_to(destination)) for x in destination.rglob('*')], 'source':str(source),'canonical':str(source.resolve()),'state':api(receiver,'/state')['settings']}
+            assert restored.read_bytes()==(source/'sample-document.txt').read_bytes()
             assert api(receiver,'/state')['stats']['restored']==5
             assert not list(destination.rglob('*.csv'))
             assert not list(destination.rglob('excluded.tmp'))

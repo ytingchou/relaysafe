@@ -1,0 +1,8 @@
+{
+  "version": "0.5.0-preview",
+  "source_commit": "8fe676d1f124d232bcba09b216b8fcccaf96f93d",
+  "archive": "RelaySafe-windows-x64.zip",
+  "sha256": "8e38ce17b59a25443cfb3761e39606446746bfc8c7eee1fbda98489dba6b0710",
+  "platform": "windows-x64",
+  "entrypoint": "RelaySafe/RelaySafe.exe"
+}

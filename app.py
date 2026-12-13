@@ -9,12 +9,14 @@ from smart_planner import recommend
 from network_share import validate_share,drive_kind
 from password_vault import local_path,encrypt_export,decrypt_export,is_vault_file
 from plan_profiles import export_plans,inspect_profile,merge_profile
+from migration_audit import sender_report,receiver_report,save_report,find_uncovered
+from migration_tools import power_status,validate_mappings,adaptive_batch
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--data-dir',type=Path,default=default_root())
 parser.add_argument('--no-browser',action='store_true')
 args=parser.parse_args()
-lock=threading.RLock(); events=[]; busy=None; token=secrets.token_urlsafe(24)
+lock=threading.RLock(); events=[]; busy=None; audit_result=None; uncovered_result=None; power=power_status(); token=secrets.token_urlsafe(24)
 def log(msg):
     with lock:
         events.insert(0,{'at':time.strftime('%H:%M:%S'),'message':str(msg)})
@@ -59,17 +61,22 @@ def launch(name,fn):
             with lock: busy=None
             log(name+' 結束')
     threading.Thread(target=worker,daemon=True).start()
-def backup(plan):
-    result=engine.backup(plan)
+def backup(plan,rescue=False):
+    result=engine.backup(plan,rescue=rescue)
     s=engine.settings()
     for p in s['plans']:
         if p['id']==plan['id']:
             p['last_run']=time.time(); p['resume']=result is None or bool(result) or engine.stop.is_set()
     engine.save(s)
 def auto():
+    global power
     while True:
         time.sleep(20)
         with lock:
+            old=power;power=power_status()
+            if power.get('low') and not old.get('low'):log('電池電量偏低：暫停開始排程備份，優先處理已封裝資料')
+            if power.get('critical') and busy:
+                engine.stop.set();log('電量極低：安全暫停目前作業，保留已提交封包')
             if busy: continue
             try:
                 s=engine.settings()
@@ -82,7 +89,7 @@ def auto():
                     if selected and s.get('share'): engine.transport(selected)
                     for p in plans:
                         hrs={'hourly':1,'daily':24,'weekly':168}.get(p.get('frequency'),0)
-                        if hrs and not engine.stop.is_set() and (p.get('resume') and time.time()-p.get('last_run',0)>60 or time.time()-p.get('last_run',0)>=hrs*3600):
+                        if hrs and not power.get('low') and not engine.stop.is_set() and (p.get('resume') and time.time()-p.get('last_run',0)>60 or time.time()-p.get('last_run',0)>=hrs*3600):
                             backup(p)
                     if selected and s.get('share') and not engine.stop.is_set(): engine.transport(selected)
                 if selected and s.get('share') or any(p.get('frequency')!='manual' for p in plans): launch('排程巡檢',run)
@@ -138,9 +145,12 @@ def export_bookmarks():
     dest=Path(s['destination']).resolve()
     made=[];errors=[]
     with dbopen(engine.db) as c:
-        rows=c.execute('SELECT rel,final FROM versions WHERE done=1 AND final IS NOT NULL').fetchall()
+        rows=c.execute('SELECT rel,final,source FROM versions WHERE done=1 AND final IS NOT NULL').fetchall()
     for row in rows:
-        if Path(row['rel']).name!='Bookmarks' or not any(p.startswith('Chrome_') for p in Path(row['rel']).parts):continue
+        original=Path(row['source']) if row['source'] else None
+        legacy=Path(row['rel']).name=='Bookmarks' and any(p.startswith('Chrome_') for p in Path(row['rel']).parts)
+        chrome_origin=original is not None and original.name=='Bookmarks' and original.parent.parent.name=='User Data' and any(x.casefold()=='chrome' for x in original.parts)
+        if not (legacy or chrome_origin):continue
         source=Path(row['final'])
         if not inside(source,dest) or not source.is_file():continue
         try:
@@ -203,6 +213,7 @@ def valid(s):
         if not re.fullmatch('[a-f0-9]{32}',p['id']) or p['id'] in ids or not p['name'].strip() or not p['sources'] or not all(isinstance(x,str) and x.strip() for x in p['sources']): raise ValueError('計畫名稱及來源不可空白')
         ids.add(p['id'])
         if not 8<=int(p['limit_mb'])<=10000000 or not 1<=int(p['priority'])<=5 or p['frequency'] not in ('manual','hourly','daily','weekly'): raise ValueError('請檢查計畫容量、優先順序、頻率')
+    validate_mappings(s.get('restore_mappings',[]))
     if s.get('share'):validate_share(s['share'],s.get('network_only',os.name=='nt'))
     if not s.get('destination') or not Path(s['destination']).is_absolute(): raise ValueError('還原位置必須使用完整路徑')
     if s.get('share') and Path(s['share']).resolve()==engine.root: raise ValueError('不可將資料庫目錄當中轉站')
@@ -229,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): self.send_error(403); return
         try:
             if self.path=='/state':
-                with lock: self.reply({'settings':engine.settings(),'stats':engine.snapshot(),'busy':busy,'events':events})
+                with lock: self.reply({'settings':engine.settings(),'stats':engine.snapshot(),'busy':busy,'events':events,'power':power,'audit':audit_result,'uncovered':uncovered_result})
             elif self.path=='/discover': self.reply(discover())
             elif self.path=='/browse': self.reply({'path':browse()})
             elif self.path=='/system-sources': self.reply(system_sources())
@@ -238,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             else: self.send_error(404)
         except Exception as e: self.reply({'error':str(e)},400)
     def do_POST(self):
+        global audit_result,uncovered_result
         if not self.authorized(): self.send_error(403); return
         try:
             n=int(self.headers.get('Content-Length',0))
@@ -265,6 +277,25 @@ class Handler(BaseHTTPRequestHandler):
                 role=engine.settings().get('role','sender')
                 if self.path in ('/backup','/send','/rescue') and role!='sender': raise ValueError('只有舊電腦模式可備份及傳送')
                 if self.path=='/receive' and role!='receiver': raise ValueError('請在新電腦切換接收模式後操作')
+                if self.path=='/audit':
+                    def run_audit():
+                        global audit_result
+                        if role=='receiver':result=receiver_report(engine)
+                        else:
+                            p=next((x for x in engine.settings()['plans'] if x['id']==a.get('id')),None)
+                            if not p:raise ValueError('請選擇計畫')
+                            result=sender_report(engine,p)
+                        path=save_report(engine,result)
+                        audit_result={**result,'items':result['items'][:250],'report_path':path,'item_count':len(result['items'])}
+                    audit_result=None
+                    launch('遷移完整性盤點',run_audit);self.reply({'ok':True});return
+                if self.path=='/find-uncovered':
+                    if role!='sender':raise ValueError('請在舊電腦偵測遺漏來源')
+                    def run_find():
+                        global uncovered_result
+                        uncovered_result=find_uncovered(engine,a.get('scope',''),a.get('days',30))
+                    uncovered_result=None
+                    launch('智慧遺漏偵測',run_find);self.reply({'ok':True});return
                 if self.path=='/plans-import':
                     s=engine.settings()
                     if s.get('role')!='sender':raise ValueError('請在舊電腦／備份模式匯入計畫')
@@ -281,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
                     def rescue():
                         for p in plans:
                             if engine.stop.is_set(): break
-                            backup(p)
+                            backup(p,rescue=True)
                             if engine.settings().get('share') and not engine.stop.is_set(): engine.transport([p['id']])
                     launch('緊急搶救 · 依優先順序',rescue)
                 elif self.path=='/send': launch('傳送封包',lambda:engine.transport(a.get('ids')))

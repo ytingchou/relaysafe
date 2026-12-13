@@ -60,6 +60,7 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
     (source/'sample-document.txt').write_text('This is test data, not a real document.\n',encoding='utf-8')
     (source/'sample-project.bin').write_bytes(os.urandom(9_000_000))
     destination=base/'Recovered';destination.mkdir()
+    missing_root=base/'NotCovered';missing_root.mkdir();(missing_root/'new.txt').write_text('synthetic missing file')
     env=os.environ.copy();env['LOCALAPPDATA']=str(base/'Local');env['APPDATA']=str(base/'Roaming')
     demo_home=base/'DemoHome';demo_docs=demo_home/'Documents';demo_docs.mkdir(parents=True)
     (demo_docs/'important.txt').write_text('Synthetic important document')
@@ -214,8 +215,14 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             wait_state(receiver,lambda s:s['settings'].get('onboarding_completed'))
             receiver.locator('#modal').wait_for(state='hidden')
             s=api(receiver,'/state')['settings'];assert s['role']=='receiver' and s['destination']==str(destination)
+            # Explicit mapping is relative to the safe restore root; not the absolute old path.
+            receiver.locator('[data-page=settings]').click()
+            receiver.locator('#restoreMappings').fill(str(source)+' => MappedWork')
+            screenshot(receiver,'21-path-mapping.png')
+            receiver.get_by_role('button',name='儲存設定').click()
+            wait_state(receiver,lambda s:bool(s['settings'].get('restore_mappings')))
             assert api(receiver,'/receive',{})['ok'];wait_idle(receiver)
-            restored=list(destination.rglob('sample-document.txt'));assert restored and restored[0].read_bytes()==(source/'sample-document.txt').read_bytes()
+            restored=destination/'MappedWork'/'sample-document.txt';assert restored.read_bytes()==(source/'sample-document.txt').read_bytes()
             assert api(receiver,'/state')['stats']['restored']==5
             assert not list(destination.rglob('*.csv'))
             assert not list(destination.rglob('excluded.tmp'))
@@ -232,7 +239,32 @@ with tempfile.TemporaryDirectory(prefix='RelaySafe-demo-') as tmp, sync_playwrig
             outputs=list(private.glob('*.csv'));assert len(outputs)==1 and outputs[0].read_bytes()==raw.read_bytes()
             receiver.get_by_role('button',name='關閉',exact=True).click()
             receiver.locator('[data-page=home]').click();screenshot(receiver,'09-receiver-dashboard.png')
+            # Verify receiver's existing files against recorded fragment hashes.
+            receiver.locator('[data-page=migration]').click()
+            receiver.get_by_role('button',name='重新校驗還原資料').click()
+            result=wait_state(receiver,lambda s:s.get('audit') and not s['busy'])['audit']
+            assert result['summary']['verified']['files']==5
+            receiver.get_by_text('最新盤點：接收端').wait_for()
+            screenshot(receiver,'19-restore-verification.png')
+            # Collect all verified ACKs and create a matching source inventory report.
+            assert api(page,'/send',{})['ok'];wait_idle(page)
+            page.locator('[data-page=migration]').click()
+            page.locator('#migrationPlan').select_option(state['plans'][0]['id'])
+            page.get_by_role('button',name='盤點選取計畫').click()
+            result=wait_state(page,lambda s:s.get('audit') and not s['busy'])['audit']
+            assert result['summary']['acknowledged']['files']==4
+            page.get_by_text('最新盤點：',exact=False).wait_for()
+            screenshot(page,'18-migration-control.png')
+            page.locator('#uncoveredScope').fill(str(missing_root))
+            page.get_by_role('button',name='開始偵測').click()
+            result=wait_state(page,lambda s:s.get('uncovered') and not s['busy'])['uncovered']
+            assert result['uncovered']==1 and Path(result['items'][0]['path']).name=='new.txt'
+            page.locator('[data-missing]').first.wait_for()
+            page.locator('[data-missing]').first.check()
+            screenshot(page,'20-missing-file.png')
+            page.get_by_role('button',name='建立遺漏資料 P1 計畫').click()
+            wait_state(page,lambda s:any(p['name']=='P1 遺漏資料補救' for p in s['settings']['plans']))
             rctx.close()
         ctx.close()
     browser.close()
-print('Onboarding UI tests, receiver round-trip, smart planner, security vault, plan profile, and seventeen real UI screenshots passed.')
+print('Onboarding UI tests, receiver round-trip, smart planner, security vault, plan profile, migration audit, path mapping, missing file scan, and twenty-one real UI screenshots passed.')

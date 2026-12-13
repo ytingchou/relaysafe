@@ -2,7 +2,7 @@
 
 **大資料，小中轉站。** 一個面向 Windows 10/11 的本機備份與電腦遷移助手。設計目標是緊急救援、低磁碟占用，以及不用每次在共用磁碟逐一複製大量小檔案。
 
-版本：0.5.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
+版本：0.6.0 Preview · 繁體中文 · 不需管理員權限（視作業系統與企業政策而定）
 
 ## 介面截圖
 
@@ -57,6 +57,31 @@
 暫存預算按本機可用空間，保留至少 100 MB 或 10% 空間，扣除既有計畫尚可能使用的暫存額度估算；總上限超過建議預算時，需先降低額度。這不是壓縮後檔案大小，也不保證磁碟配額或剩餘空間不變。資料量可能大於設定額度，靠接力方式逐批送出。
 
 總覽的智慧提醒也會依共用碟設定、未執行計畫、待移轉封包和計畫暫存使用率提供下一步按鈕。已有計畫的路徑涵蓋只是估計，排除規則可能使來源未被實際納入，不代表已完成備份。使用計畫的「預覽」核對檔案數及大小；實際搬遷仍須核對還原結果。
+
+## 遷移控制中心（P0 + P1）
+
+![完整性遷移報告](docs/screenshots/18-migration-control.png)
+
+| 功能 | 行為及限制 |
+|---|---|
+| 端到端盤點 | 舊機針對選定計畫讀取來源，將 SHA-256 與已接收回執的片段比對：已確認、待回執、部分、未備份、來源已變更、舊版待確認。新機可另外重新校驗還原檔案現況，找出遺失與修改。 |
+| 智慧遺漏偵測 | 選擇資料夾及最近修改天數，找出未被既有計畫或其排除規則實際涵蓋的檔案；勾選後建立 P1 補救計畫。 |
+| 緊急救援排序 | 仍按計畫 P1～P5；在各計畫內採有限的 512 檔視窗，優先文件、小檔、近期修改檔案，不要求先掃完整顆磁碟。 |
+| 電源感知 | Windows 每 20 秒回報 AC / 電池資訊時，低電量（離線且 ≤20%）暫停新排程封裝、僅允許已啟用自動傳送的封包繼續；≤5% 時安全暫停當前作業。系統或電池故障可能不回報，不能預測硬體故障。 |
+| 自適應封包 | 依歷史實測網路速度調整約 8–48 MB 的封包，仍受中轉配額及計畫額度限制。壓縮檔及加密封包不重複壓縮，文字等快網路用低壓縮、慢網路提高壓縮。 |
+| ETA | 顯示實測傳送速度及目前待送封包預估時間；等待新機接收、後續掃描、還原或 SMB 逾時不計入，不保證整批遷移完成時間。 |
+| 跨計畫去重 | 只使用已驗證接收的片段 SHA-256 作為引用。舊機在收到正確回執前仍保留完整本機封包；新機再次讀取並驗證引用片段。引用缺失或不相容時，拒收並回退完整封包。只有預估節省達 256 KB 且本機／計畫額度允許才使用去重封包。 |
+| 還原路徑對應 | 新機「設定」輸入舊機絕對資料夾路徑 => 新機還原根目錄內的相對資料夾（如 D:\Work => Projects）。新版封包帶原始來源路徑，採最長前綴匹配；僅套用尚未開始還原的版本，不覆寫既有檔案。 |
+
+| 新機重新驗證 | 遺漏來源 |
+|---|---|
+| ![還原完整性](docs/screenshots/19-restore-verification.png) | ![遺漏檔案](docs/screenshots/20-missing-file.png) |
+
+![還原路徑對應](docs/screenshots/21-path-mapping.png)
+
+**完整性報告不是全電腦無遺漏保證。** 舊機盤點以目前所選計畫、可讀取檔案及其排除規則為準；明文密碼、不可讀取或被排除的檔案不會被宣告成功。舊版缺少片段對應記錄，標示待確認。完整報告保存在本機 `reports` 目錄，最多 100,000 檔或約 30 秒；接收端重驗約 45 秒；遺漏偵測最多 100,000 檔／約 20 秒，顯示最多 200 個最近修改候選。大型單檔、網路 I/O 及防毒掃描可延長實際時間；部分結果與警告需核對。報告與原始路徑資訊可能含敏感名稱，請遵守公司政策。
+
+**版本一致性：** 建議兩台電腦都用新版。一般封包仍能與既有格式相容，去重引用封包需要新版接收端；不支援的接收端將拒收，舊機保有完整封包以便重傳。
 
 ## 公司網路磁碟模式（SMB / UNC）
 
@@ -198,10 +223,10 @@ D: packages (max ~48 MB) --> ready packages --> SHA-256 verification
 
 ## Windows binary 與版本管理
 
-每個正式版本 tag（例如 `v0.5.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
+每個正式版本 tag（例如 `v0.6.0-preview`）指向含有已建置 binary 的獨立 Git commit，而不是只包含原始碼或 GitHub Releases 附件。公司環境只允許 Git clone 時也能取得完整 portable 版本：
 
 ```bat
-git clone --depth 1 --branch v0.5.0-preview https://github.com/ytingchou/relaysafe.git
+git clone --depth 1 --branch v0.6.0-preview https://github.com/ytingchou/relaysafe.git
 cd relaysafe
 powershell -NoProfile -Command "Get-FileHash binary/RelaySafe-windows-x64.zip -Algorithm SHA256"
 powershell -NoProfile -Command "Expand-Archive binary/RelaySafe-windows-x64.zip -DestinationPath D:\Apps\RelaySafe"
@@ -247,6 +272,8 @@ Build-Windows.cmd
 - `password_vault.py` — 使用者自行匯出的 Chrome CSV 加密與本機解密
 - `network_share.py` — 公司網路磁碟模式與驗證
 - `plan_profiles.py` — 計畫匯入匯出
+- `migration_audit.py` — 本機完整性盤點及近期遺漏來源偵測
+- `migration_tools.py` — 電源感知、救援排序、自適應封包、路徑對應
 - `ui.html` — 繁體中文響應式深藍/翠綠介面及新手引導
 - `Start-RelaySafe.cmd` — Windows 啟動器
 - `Build-Windows.cmd` — Windows 打包器
